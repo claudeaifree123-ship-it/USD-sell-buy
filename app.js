@@ -166,15 +166,34 @@ async function loadPrice() {
 function setAuthMode(mode) {
   state.authMode = mode;
   const isRegister = mode === "register";
-  $("#auth-title").textContent = isRegister ? "Create your account." : "Welcome back.";
+  const isReset = mode === "reset";
+  const isRecover = mode === "recover";
+  elements.authDialog.dataset.mode = mode;
+  $("#auth-title").textContent = isRegister ? "Create account." : isReset ? "Choose a new password." : isRecover ? "Reset your password." : "Welcome back.";
   $("#auth-copy").textContent = isRegister
-    ? "Email verification is required before you can publish ads or trade."
-    : "Sign in to manage your ads and P2P orders.";
+    ? "Join the community and start trading P2P on your terms."
+    : isReset
+      ? "Choose a strong password you have not used before."
+      : isRecover
+        ? "Enter your email and we’ll send a secure reset link."
+        : "Sign in to manage your ads and P2P orders.";
   $("#display-name-wrap").hidden = !isRegister;
   $("#auth-display-name").required = isRegister;
-  $("#auth-password").autocomplete = isRegister ? "new-password" : "current-password";
-  $("#auth-submit").innerHTML = `${isRegister ? "Create account" : "Sign in"} <span>→</span>`;
-  $("#auth-mode-button").textContent = isRegister ? "Already registered? Sign in" : "Create a new account";
+  $("#auth-email-wrap").hidden = isReset;
+  $("#auth-email").required = !isReset;
+  $("#auth-password-wrap").hidden = isRecover;
+  $("#auth-password").required = !isRecover;
+  $("#auth-password").autocomplete = isRegister || isReset ? "new-password" : "current-password";
+  $("#auth-confirm-wrap").hidden = !isRegister;
+  $("#auth-confirm-password").required = isRegister;
+  $("#auth-forgot-button").hidden = isRegister || isReset || isRecover;
+  $("#auth-submit").innerHTML = `${isRegister ? "Create account" : isReset ? "Update password" : isRecover ? "Send reset link" : "Sign in"} <span>→</span>`;
+  $("#auth-visual-kicker").textContent = isRegister ? "ALREADY WITH US?" : "NEW TO ORBIT P2P?";
+  $("#auth-visual-title").textContent = isRegister ? "Welcome back!" : "Hello, trader!";
+  $("#auth-visual-copy").textContent = isRegister
+    ? "Sign in to manage your ads and keep your P2P trades in one place."
+    : "Create your account to post offers and explore the community market.";
+  $("#auth-mode-button").textContent = isRegister ? "Sign in" : "Create account";
   $("#auth-error").textContent = "";
 }
 
@@ -458,14 +477,21 @@ $("#auth-button").addEventListener("click", async () => {
   }
 });
 
-$("#auth-mode-button").addEventListener("click", () => setAuthMode(state.authMode === "login" ? "register" : "login"));
+$("#auth-mode-button").addEventListener("click", () => setAuthMode(state.authMode === "register" ? "login" : "register"));
+$("#auth-forgot-button").addEventListener("click", () => setAuthMode("recover"));
 $("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (state.authMode === "register" && $("#auth-password").value !== $("#auth-confirm-password").value) {
+    $("#auth-error").textContent = "The passwords do not match.";
+    return;
+  }
   const body = {
     email: $("#auth-email").value.trim(),
     password: $("#auth-password").value,
   };
   const register = state.authMode === "register";
+  const recover = state.authMode === "recover";
+  const reset = state.authMode === "reset";
   if (register) body.displayName = $("#auth-display-name").value.trim();
   $("#auth-submit").disabled = true;
   $("#auth-error").textContent = "";
@@ -474,6 +500,18 @@ $("#auth-form").addEventListener("submit", async (event) => {
       const result = await api("/api/auth/register", { method: "POST", body: JSON.stringify(body) });
       elements.authDialog.close();
       showToast(result.message);
+    } else if (recover) {
+      const result = await api("/api/auth/recover", {
+        method: "POST",
+        body: JSON.stringify({ email: body.email }),
+      });
+      elements.authDialog.close();
+      showToast(result.message);
+    } else if (reset) {
+      const result = await api("/api/auth/password", { method: "PUT", body: JSON.stringify({ password: body.password }) });
+      elements.authDialog.close();
+      showToast(result.message);
+      setAuthMode("login");
     } else {
       const result = await api("/api/auth/login", { method: "POST", body: JSON.stringify(body) });
       setUser(result.user, result.csrfToken);
@@ -564,17 +602,34 @@ $("#order-actions").addEventListener("click", (event) => {
 $("#workspace-link").addEventListener("click", () => $("#workspace").scrollIntoView({ behavior: "smooth" }));
 
 async function initialize() {
-  const verifyToken = new URLSearchParams(location.search).get("token");
-  if (location.pathname === "/verify" && verifyToken) {
+  const callbackParams = new URLSearchParams(location.hash.slice(1));
+  const accessToken = callbackParams.get("access_token");
+  const refreshToken = callbackParams.get("refresh_token");
+  if (location.pathname === "/verify" && accessToken && refreshToken) {
     try {
-      const result = await api(`/api/auth/verify?token=${encodeURIComponent(verifyToken)}`);
+      const result = await api("/api/auth/exchange", {
+        method: "POST",
+        body: JSON.stringify({
+          accessToken,
+          refreshToken,
+          expiresIn: Number(callbackParams.get("expires_in")),
+        }),
+      });
       history.replaceState(null, "", "/");
-      showToast(result.message);
-      showAuth("login");
+      setUser(result.user, result.csrfToken);
+      if (callbackParams.get("type") === "recovery") {
+        showAuth("reset");
+        showToast("Email verified. Choose a new password.");
+      } else {
+        showToast("Email verified. Welcome to Orbit P2P.");
+      }
     } catch (error) {
       showToast(error.message);
       history.replaceState(null, "", "/");
     }
+  } else if (location.pathname === "/verify" && callbackParams.get("error_description")) {
+    showToast(callbackParams.get("error_description"));
+    history.replaceState(null, "", "/");
   }
   try {
     const session = await api("/api/auth/me");

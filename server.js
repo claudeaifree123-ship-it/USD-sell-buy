@@ -11,13 +11,14 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import nodemailer from "nodemailer";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
 const DATABASE_PATH = path.resolve(process.env.DATABASE_PATH ?? path.join(ROOT, "data", "orbit.sqlite"));
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? "";
 const APP_SECRET = process.env.APP_SECRET ?? "";
+const SUPABASE_URL = (process.env.SUPABASE_URL ?? "").replace(/\/+$/, "");
+const SUPABASE_API_KEY = process.env.SUPABASE_PUBLISHABLE_KEY ?? process.env.SUPABASE_ANON_KEY ?? "";
 const PII_KEY = Buffer.from(process.env.PII_ENCRYPTION_KEY ?? "", "base64");
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const USER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -45,6 +46,17 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error("PORT m
 if (ADMIN_PASSWORD.length < 14) throw new Error("Set ADMIN_PASSWORD to a unique password with at least 14 characters.");
 if (APP_SECRET.length < 32) throw new Error("Set APP_SECRET to at least 32 random characters.");
 if (PII_KEY.length !== 32) throw new Error("Set PII_ENCRYPTION_KEY to a base64-encoded 32-byte key.");
+if (Boolean(SUPABASE_URL) !== Boolean(SUPABASE_API_KEY)) {
+  throw new Error("Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY), or leave them unset.");
+}
+if (SUPABASE_URL) {
+  try {
+    const url = new URL(SUPABASE_URL);
+    if (!["https:", "http:"].includes(url.protocol) || (process.env.NODE_ENV === "production" && url.protocol !== "https:")) throw new Error();
+  } catch {
+    throw new Error("SUPABASE_URL must be a valid HTTPS URL in production.");
+  }
+}
 
 const databaseDirectory = path.dirname(DATABASE_PATH);
 await mkdir(databaseDirectory, { recursive: true, mode: 0o700 });
@@ -100,11 +112,8 @@ database.exec(`
     id INTEGER PRIMARY KEY,
     email TEXT NOT NULL UNIQUE,
     display_name TEXT NOT NULL,
-    password_salt TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
+    supabase_id TEXT UNIQUE,
     verified_at TEXT,
-    verification_hash TEXT,
-    verification_expires TEXT,
     created_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS user_ads (
@@ -147,6 +156,28 @@ database.exec(`
   CREATE INDEX IF NOT EXISTS user_orders_participants_idx ON user_orders(buyer_user_id, seller_user_id, created_at DESC);
   CREATE UNIQUE INDEX IF NOT EXISTS user_orders_tx_hash_unique ON user_orders(tx_hash) WHERE tx_hash IS NOT NULL;
 `);
+const userColumns = new Set(database.prepare("PRAGMA table_info(users)").all().map((column) => column.name));
+if (userColumns.has("password_salt")) {
+  database.exec(`
+    PRAGMA foreign_keys = OFF;
+    CREATE TABLE users_supabase (
+      id INTEGER PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      supabase_id TEXT UNIQUE,
+      verified_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO users_supabase (id, email, display_name, verified_at, created_at)
+      SELECT id, email, display_name, verified_at, created_at FROM users;
+    DROP TABLE users;
+    ALTER TABLE users_supabase RENAME TO users;
+    PRAGMA foreign_keys = ON;
+  `);
+} else if (!userColumns.has("supabase_id")) {
+  database.exec("ALTER TABLE users ADD COLUMN supabase_id TEXT");
+}
+database.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_supabase_id_unique ON users(supabase_id) WHERE supabase_id IS NOT NULL");
 await chmod(DATABASE_PATH, 0o600);
 
 const adminPasswordHash = scryptSync(ADMIN_PASSWORD, APP_SECRET, 64);
@@ -164,29 +195,8 @@ const statements = {
     SELECT orders.* FROM orders WHERE orders.id = ?
   `),
 };
-const verificationMailer = process.env.SMTP_HOST && process.env.SMTP_FROM
-  ? nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT ?? 587),
-    secure: process.env.SMTP_SECURE === "1",
-    auth: process.env.SMTP_USER
-      ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD ?? "" }
-      : undefined,
-  })
-  : null;
-
 function now() {
   return new Date().toISOString();
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[character]);
 }
 
 function jsonResponse(response, status, body, extraHeaders = {}) {
@@ -201,6 +211,36 @@ function jsonResponse(response, status, body, extraHeaders = {}) {
 
 function fail(response, status, message) {
   jsonResponse(response, status, { error: message });
+}
+
+async function supabaseAuth(endpoint, { method = "GET", body, accessToken } = {}) {
+  if (!SUPABASE_URL || !SUPABASE_API_KEY) {
+    throw Object.assign(new Error("Supabase authentication is not configured. Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY."), { status: 503 });
+  }
+  const headers = {
+    apikey: SUPABASE_API_KEY,
+    Accept: "application/json",
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    ...(body ? { "Content-Type": "application/json" } : {}),
+  };
+  let result;
+  try {
+    result = await fetch(`${SUPABASE_URL}/auth/v1/${endpoint}`, {
+      method,
+      headers,
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    throw Object.assign(new Error(`Supabase request failed: ${error.message}`), { status: 502 });
+  }
+  const payload = await result.json().catch(() => ({}));
+  if (!result.ok) {
+    const message = payload.msg ?? payload.message ?? payload.error_description ?? payload.error ?? "Supabase authentication request failed.";
+    const status = result.status === 400 || result.status === 422 ? 400 : result.status === 401 ? 401 : result.status >= 500 ? 502 : 400;
+    throw Object.assign(new Error(String(message)), { status });
+  }
+  return payload;
 }
 
 function validationError(message) {
@@ -341,13 +381,20 @@ function authenticatedSession(request, response, checkCsrf = false) {
   return { id, session };
 }
 
-function issueUserSession(response, userId) {
+function issueUserSession(response, userId, authPayload) {
   for (const [sessionId, session] of userSessions) {
     if (session.expiresAt <= Date.now()) userSessions.delete(sessionId);
   }
   const id = randomBytes(32).toString("base64url");
   const csrf = randomBytes(24).toString("base64url");
-  userSessions.set(id, { userId, csrf, expiresAt: Date.now() + USER_SESSION_TTL_MS });
+  userSessions.set(id, {
+    userId,
+    csrf,
+    expiresAt: Date.now() + USER_SESSION_TTL_MS,
+    accessToken: authPayload.access_token,
+    refreshToken: authPayload.refresh_token,
+    supabaseExpiresAt: Date.now() + Number(authPayload.expires_in ?? 3600) * 1000,
+  });
   const signature = createHmac("sha256", APP_SECRET).update(`user:${id}`).digest("base64url");
   const attributes = [`orbit_user=${id}.${signature}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${USER_SESSION_TTL_MS / 1000}`];
   if (secureCookie) attributes.push("Secure");
@@ -355,7 +402,32 @@ function issueUserSession(response, userId) {
   return csrf;
 }
 
-function authenticatedUser(request, response, checkCsrf = false) {
+function syncSupabaseProfile(authUser) {
+  const supabaseId = String(authUser.id ?? "");
+  const email = String(authUser.email ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f-]{36}$/i.test(supabaseId) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    throw Object.assign(new Error("Supabase returned an invalid user profile."), { status: 502 });
+  }
+  const metadataName = String(authUser.user_metadata?.display_name ?? "").trim();
+  const displayName = (metadataName || email.split("@")[0]).slice(0, 32);
+  const verifiedAt = authUser.email_confirmed_at ?? authUser.confirmed_at ?? null;
+  const bySupabaseId = database.prepare("SELECT id FROM users WHERE supabase_id = ?").get(supabaseId);
+  const byEmail = bySupabaseId ? null : database.prepare("SELECT id FROM users WHERE email = ?").get(email);
+  if (bySupabaseId) {
+    database.prepare("UPDATE users SET email = ?, display_name = ?, verified_at = ? WHERE id = ?")
+      .run(email, displayName, verifiedAt, bySupabaseId.id);
+  } else if (byEmail) {
+    database.prepare("UPDATE users SET supabase_id = ?, email = ?, display_name = ?, verified_at = ? WHERE id = ?")
+      .run(supabaseId, email, displayName, verifiedAt, byEmail.id);
+  } else {
+    database.prepare("INSERT INTO users (supabase_id, email, display_name, verified_at, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(supabaseId, email, displayName, verifiedAt, now());
+  }
+  return database.prepare("SELECT id, supabase_id, email, display_name, verified_at FROM users WHERE supabase_id = ?")
+    .get(supabaseId);
+}
+
+async function authenticatedUser(request, response, checkCsrf = false) {
   const value = cookieMap(request).orbit_user;
   if (!value) {
     fail(response, 401, "Sign in to continue.");
@@ -383,12 +455,32 @@ function authenticatedUser(request, response, checkCsrf = false) {
     fail(response, 403, "Session token is missing or invalid.");
     return null;
   }
-  const user = database.prepare("SELECT id, email, display_name, verified_at FROM users WHERE id = ?").get(session.userId);
-  if (!user || !user.verified_at) {
-    fail(response, 403, "Verify your email address before continuing.");
+  try {
+    if (session.supabaseExpiresAt <= Date.now() + 60_000) {
+      const refreshed = await supabaseAuth("token?grant_type=refresh_token", {
+        method: "POST",
+        body: { refresh_token: session.refreshToken },
+      });
+      session.accessToken = refreshed.access_token;
+      session.refreshToken = refreshed.refresh_token;
+      session.supabaseExpiresAt = Date.now() + Number(refreshed.expires_in ?? 3600) * 1000;
+    }
+    const authUser = await supabaseAuth("user", { accessToken: session.accessToken });
+    const user = syncSupabaseProfile(authUser);
+    if (!user.verified_at) {
+      fail(response, 403, "Verify your email address before continuing.");
+      return null;
+    }
+    return { id, session, user };
+  } catch (error) {
+    if (error.status === 401) {
+      userSessions.delete(id);
+      fail(response, 401, "Your Supabase session expired. Sign in again.");
+      return null;
+    }
+    fail(response, error.status ?? 502, error.message);
     return null;
   }
-  return { id, session, user };
 }
 
 function sessionCookie(name) {
@@ -580,13 +672,9 @@ function userInfo(user) {
   return { id: user.id, email: user.email, displayName: user.display_name, verified: Boolean(user.verified_at) };
 }
 
-function verificationTokenHash(token) {
-  return createHmac("sha256", APP_SECRET).update(`verify:${token}`).digest("hex");
-}
-
-function verificationConfigurationError() {
-  if (!verificationMailer || !process.env.PUBLIC_BASE_URL || !process.env.SMTP_FROM) {
-    return "Email verification is not configured. Set PUBLIC_BASE_URL and SMTP settings before enabling registration.";
+function supabaseConfigurationError() {
+  if (!SUPABASE_URL || !SUPABASE_API_KEY || !process.env.PUBLIC_BASE_URL) {
+    return "Supabase authentication is not configured. Set SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and PUBLIC_BASE_URL.";
   }
   try {
     const base = new URL(process.env.PUBLIC_BASE_URL);
@@ -596,18 +684,6 @@ function verificationConfigurationError() {
     return "PUBLIC_BASE_URL must be a valid HTTPS URL in production.";
   }
   return "";
-}
-
-async function sendVerificationEmail(user, token) {
-  const verifyUrl = new URL("/verify", process.env.PUBLIC_BASE_URL);
-  verifyUrl.searchParams.set("token", token);
-  await verificationMailer.sendMail({
-    from: process.env.SMTP_FROM,
-    to: user.email,
-    subject: "Verify your Orbit P2P email",
-    text: `Hello ${user.display_name},\n\nVerify your email address to activate your P2P account:\n${verifyUrl.href}\n\nThis link expires in 24 hours. If you did not request this account, ignore this email.`,
-    html: `<p>Hello ${escapeHtml(user.display_name)},</p><p>Verify your email address to activate your P2P account.</p><p><a href="${verifyUrl.href}">Verify email address</a></p><p>This link expires in 24 hours. If you did not request this account, ignore this email.</p>`,
-  });
 }
 
 function formatUserAd(row, spotInr, includePrivate = false) {
@@ -671,23 +747,11 @@ function userOrderById(id) {
 
 async function handleAuthApi(request, response, url) {
   const { pathname } = url;
-  if (pathname === "/api/auth/verify" && request.method === "GET") {
-    const token = url.searchParams.get("token") ?? "";
-    if (!/^[A-Za-z0-9_-]{40,60}$/.test(token)) return fail(response, 400, "This verification link is invalid or expired.");
-    const user = database.prepare("SELECT id, verification_expires FROM users WHERE verification_hash = ?").get(verificationTokenHash(token));
-    if (!user || !user.verification_expires || Date.parse(user.verification_expires) < Date.now()) {
-      return fail(response, 400, "This verification link is invalid or expired. Request a new one by signing up again.");
-    }
-    database.prepare("UPDATE users SET verified_at = ?, verification_hash = NULL, verification_expires = NULL WHERE id = ?")
-      .run(now(), user.id);
-    jsonResponse(response, 200, { verified: true, message: "Email verified. You can now sign in and publish ads." });
-    return;
-  }
   if (pathname === "/api/auth/register" && request.method === "POST") {
     const key = getClientKey(request);
     const retryAfter = rateLimit(registrationAttempts, key, 5, 15 * 60 * 1000);
     if (retryAfter) return jsonResponse(response, 429, { error: "Too many registration attempts. Try again later." }, { "Retry-After": String(retryAfter) });
-    const configError = verificationConfigurationError();
+    const configError = supabaseConfigurationError();
     if (configError) return fail(response, 503, configError);
     const body = await readJson(request);
     const email = String(body.email ?? "").trim().toLowerCase();
@@ -696,26 +760,25 @@ async function handleAuthApi(request, response, url) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 254) throw validationError("Enter a valid email address.");
     if (displayName.length < 2 || displayName.length > 32) throw validationError("Display name must be 2–32 characters.");
     if (password.length < 12 || password.length > 128) throw validationError("Password must be 12–128 characters.");
-    let user = database.prepare("SELECT id, email, display_name, verified_at FROM users WHERE email = ?").get(email);
-    if (!user) {
-      const salt = randomBytes(16);
-      const passwordHash = scryptSync(password, salt, 64).toString("base64");
-      const result = database.prepare(`
-        INSERT INTO users (email, display_name, password_salt, password_hash, created_at)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(email, displayName, salt.toString("base64"), passwordHash, now());
-      user = database.prepare("SELECT id, email, display_name, verified_at FROM users WHERE id = ?").get(Number(result.lastInsertRowid));
-    }
-    if (!user.verified_at) {
-      const token = randomBytes(32).toString("base64url");
-      database.prepare("UPDATE users SET verification_hash = ?, verification_expires = ? WHERE id = ?")
-        .run(verificationTokenHash(token), new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), user.id);
-      try {
-        await sendVerificationEmail(user, token);
-      } catch {
-        database.prepare("UPDATE users SET verification_hash = NULL, verification_expires = NULL WHERE id = ?").run(user.id);
-        return fail(response, 502, "Verification email could not be sent. Check SMTP settings and try again.");
+    const verifyUrl = new URL("/verify", process.env.PUBLIC_BASE_URL);
+    let result;
+    try {
+      result = await supabaseAuth(`signup?redirect_to=${encodeURIComponent(verifyUrl.href)}`, {
+        method: "POST",
+        body: { email, password, data: { display_name: displayName } },
+      });
+    } catch (error) {
+      if (error.status === 400 && /already registered|already exists/i.test(error.message)) {
+        return jsonResponse(response, 202, { message: "If this address can be registered, a verification link has been sent. Check your inbox." });
       }
+      return fail(response, error.status ?? 502, error.message);
+    }
+    if (!result.user?.id) return fail(response, 502, "Supabase did not return a user profile.");
+    const profile = syncSupabaseProfile(result.user);
+    if (result.access_token && profile.verified_at) {
+      const csrfToken = issueUserSession(response, profile.id, result);
+      jsonResponse(response, 201, { user: userInfo(profile), csrfToken });
+      return;
     }
     jsonResponse(response, 202, { message: "If this address can be registered, a verification link has been sent. Check your inbox." });
     return;
@@ -727,29 +790,103 @@ async function handleAuthApi(request, response, url) {
     const body = await readJson(request);
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
-    if (password.length > 128) return fail(response, 400, "Password is too long.");
-    const user = database.prepare("SELECT * FROM users WHERE email = ?").get(email);
-    const salt = user ? Buffer.from(user.password_salt, "base64") : Buffer.from(APP_SECRET);
-    const candidate = scryptSync(password, salt, 64);
-    const expected = user ? Buffer.from(user.password_hash, "base64") : Buffer.alloc(64);
-    if (!user || candidate.length !== expected.length || !timingSafeEqual(candidate, expected)) {
-      return fail(response, 401, "Email or password is incorrect.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || password.length > 128) return fail(response, 400, "Enter a valid email and password.");
+    let result;
+    try {
+      result = await supabaseAuth("token?grant_type=password", {
+        method: "POST",
+        body: { email, password },
+      });
+    } catch (error) {
+      if (error.status === 400 && /email not confirmed/i.test(error.message)) {
+        return fail(response, 403, "Verify your email address before signing in.");
+      }
+      if (error.status === 400 || error.status === 401) return fail(response, 401, "Email or password is incorrect.");
+      return fail(response, error.status ?? 502, error.message);
     }
-    if (!user.verified_at) return fail(response, 403, "Verify your email address before signing in.");
-    const csrfToken = issueUserSession(response, user.id);
-    jsonResponse(response, 200, { user: userInfo(user), csrfToken });
+    if (!result.user?.id || !result.access_token) return fail(response, 502, "Supabase did not return an authenticated user.");
+    const profile = syncSupabaseProfile(result.user);
+    if (!profile.verified_at) return fail(response, 403, "Verify your email address before signing in.");
+    const csrfToken = issueUserSession(response, profile.id, result);
+    jsonResponse(response, 200, { user: userInfo(profile), csrfToken });
+    return;
+  }
+  if (pathname === "/api/auth/exchange" && request.method === "POST") {
+    const body = await readJson(request);
+    const accessToken = String(body.accessToken ?? "");
+    const refreshToken = String(body.refreshToken ?? "");
+    const expiresIn = Number(body.expiresIn);
+    if (accessToken.length < 20 || accessToken.length > 4096 || refreshToken.length < 20 || refreshToken.length > 4096) {
+      return fail(response, 400, "Supabase session is invalid. Open the verification link again.");
+    }
+    const authUser = await supabaseAuth("user", { accessToken });
+    if (!(authUser.email_confirmed_at ?? authUser.confirmed_at)) {
+      return fail(response, 403, "Verify your email address before continuing.");
+    }
+    const profile = syncSupabaseProfile(authUser);
+    const csrfToken = issueUserSession(response, profile.id, {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      expires_in: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600,
+    });
+    jsonResponse(response, 200, { user: userInfo(profile), csrfToken, verified: true });
+    return;
+  }
+  if (pathname === "/api/auth/recover" && request.method === "POST") {
+    const configError = supabaseConfigurationError();
+    if (configError) return fail(response, 503, configError);
+    const body = await readJson(request);
+    const email = String(body.email ?? "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 254) throw validationError("Enter a valid email address.");
+    const redirectTo = new URL("/verify", process.env.PUBLIC_BASE_URL);
+    redirectTo.searchParams.set("mode", "recovery");
+    try {
+      await supabaseAuth(`recover?redirect_to=${encodeURIComponent(redirectTo.href)}`, {
+        method: "POST",
+        body: { email },
+      });
+    } catch (error) {
+      return fail(response, error.status ?? 502, error.message);
+    }
+    jsonResponse(response, 200, { message: "If the address has an account, a password reset link has been sent." });
     return;
   }
   if (pathname === "/api/auth/me" && request.method === "GET") {
-    const session = authenticatedUser(request, response);
+    const session = await authenticatedUser(request, response);
     if (session) jsonResponse(response, 200, { user: userInfo(session.user), csrfToken: session.session.csrf });
     return;
   }
   if (pathname === "/api/auth/logout" && request.method === "POST") {
-    const session = authenticatedUser(request, response, true);
+    const session = await authenticatedUser(request, response, true);
     if (!session) return;
     userSessions.delete(session.id);
+    try {
+      await supabaseAuth("logout", { method: "POST", accessToken: session.session.accessToken });
+    } catch (error) {
+      if (error.status !== 401) {
+        jsonResponse(response, error.status ?? 502, { error: `Local session cleared, but Supabase sign-out failed: ${error.message}` }, { "Set-Cookie": sessionCookie("orbit_user") });
+        return;
+      }
+    }
     jsonResponse(response, 200, { authenticated: false }, { "Set-Cookie": sessionCookie("orbit_user") });
+    return;
+  }
+  if (pathname === "/api/auth/password" && request.method === "PUT") {
+    const session = await authenticatedUser(request, response, true);
+    if (!session) return;
+    const body = await readJson(request);
+    const password = String(body.password ?? "");
+    if (password.length < 12 || password.length > 128) throw validationError("Password must be 12–128 characters.");
+    try {
+      await supabaseAuth("user", {
+        method: "PUT",
+        accessToken: session.session.accessToken,
+        body: { password },
+      });
+    } catch (error) {
+      return fail(response, error.status ?? 502, error.message);
+    }
+    jsonResponse(response, 200, { message: "Password updated." });
     return;
   }
   fail(response, 404, "Authentication endpoint not found.");
@@ -785,7 +922,7 @@ async function handleMarketApi(request, response, url) {
 
 async function handleUserApi(request, response, url) {
   const { pathname } = url;
-  const auth = authenticatedUser(request, response, request.method !== "GET");
+  const auth = await authenticatedUser(request, response, request.method !== "GET");
   if (!auth) return;
   if (pathname === "/api/user/ads" && request.method === "GET") {
     const spot = priceCache.data?.prices.INR ?? null;

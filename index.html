@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Buy and sell USDT directly with verified P2P traders." />
-    <meta name="theme-color" content="#080b12" />
+    <meta name="theme-color" content="#f8f6fc" />
     <title>Orbit P2P — Trade USDT, your way</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/styles.css" />
@@ -122,18 +122,41 @@
     <footer class="footer shell"><a class="brand footer-brand" href="/"><span class="brand-mark">◈</span><span>orbit<span class="brand-light">p2p</span></span></a><span>Independent P2P marketplace · Not affiliated with Binance.</span><span class="footer-note">Live public price · No escrow</span></footer>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <dialog class="review-dialog account-dialog" id="auth-dialog">
-      <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
-      <div class="dialog-icon">◈</div><div class="eyebrow"><span class="eyebrow-line"></span> EMAIL-VERIFIED ACCOUNT</div>
-      <h2 id="auth-title">Welcome back.</h2><p class="dialog-copy" id="auth-copy">Sign in to manage your ads and P2P orders.</p>
-      <form id="auth-form" class="stack-form">
-        <label class="input-label" id="display-name-wrap" hidden>Display name<input class="form-control" id="auth-display-name" maxlength="32" autocomplete="nickname" /></label>
-        <label class="input-label">Email<input class="form-control" id="auth-email" type="email" maxlength="254" autocomplete="email" required /></label>
-        <label class="input-label">Password<input class="form-control" id="auth-password" type="password" minlength="12" maxlength="128" autocomplete="current-password" required /></label>
-        <p class="form-error" id="auth-error" role="alert"></p>
-        <button class="primary-button" id="auth-submit" type="submit">Sign in <span>→</span></button>
-      </form>
-      <button class="text-button" id="auth-mode-button" type="button">Create a new account</button>
+    <dialog class="review-dialog account-dialog auth-dialog" id="auth-dialog" data-mode="login">
+      <form method="dialog" class="auth-close-form"><button class="dialog-close" aria-label="Close">×</button></form>
+      <div class="auth-main">
+        <section class="auth-form-panel">
+          <div class="auth-brand"><span class="auth-brand-mark">◈</span> orbit<span>p2p</span></div>
+          <div class="auth-form-content">
+            <div class="eyebrow"><span class="eyebrow-line"></span> EMAIL-VERIFIED ACCOUNT</div>
+            <h2 id="auth-title">Welcome back.</h2>
+            <p class="dialog-copy" id="auth-copy">Sign in to manage your ads and P2P orders.</p>
+            <div class="auth-divider"><span></span><b>Use your email and password</b><span></span></div>
+            <form id="auth-form" class="stack-form">
+              <label class="input-label" id="display-name-wrap" hidden>Display name<input class="form-control" id="auth-display-name" maxlength="32" autocomplete="nickname" /></label>
+              <label class="input-label" id="auth-email-wrap">Email address<input class="form-control" id="auth-email" type="email" maxlength="254" autocomplete="email" required placeholder="you@example.com" /></label>
+              <label class="input-label" id="auth-password-wrap">Password<input class="form-control" id="auth-password" type="password" minlength="12" maxlength="128" autocomplete="current-password" required placeholder="At least 12 characters" /></label>
+              <label class="input-label" id="auth-confirm-wrap" hidden>Confirm password<input class="form-control" id="auth-confirm-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" placeholder="Re-enter your password" /></label>
+              <button class="text-button auth-forgot" id="auth-forgot-button" type="button">Forgot password?</button>
+              <p class="form-error" id="auth-error" role="alert"></p>
+              <button class="primary-button" id="auth-submit" type="submit">Sign in <span>→</span></button>
+            </form>
+          </div>
+          <p class="auth-legal">By continuing, you agree to trade directly and understand this platform does not provide escrow.</p>
+        </section>
+        <aside class="auth-visual-panel">
+          <div class="auth-visual-orbit auth-orbit-one"></div><div class="auth-visual-orbit auth-orbit-two"></div>
+          <div class="auth-visual-spark auth-spark-one"></div><div class="auth-visual-spark auth-spark-two"></div>
+          <div class="auth-visual-coin">₮</div>
+          <div class="auth-visual-content">
+            <div class="auth-visual-kicker" id="auth-visual-kicker">NEW TO ORBIT P2P?</div>
+            <h3 id="auth-visual-title">Hello, trader!</h3>
+            <p id="auth-visual-copy">Create your account to post offers and explore the community market.</p>
+            <button type="button" class="auth-switch-button" id="auth-mode-button">Create account</button>
+          </div>
+          <div class="auth-visual-foot"><span>◈</span> Trade thoughtfully. Stay in control.</div>
+        </aside>
+      </div>
     </dialog>
 
     <dialog class="review-dialog account-dialog" id="ad-dialog">

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { createServer as createNetServer } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -67,40 +66,76 @@ function mockPriceServer() {
   });
 }
 
-function mockSmtpServer(emails) {
-  return createNetServer((socket) => {
-    let buffer = "";
-    let inData = false;
-    let emailData = "";
-    socket.write("220 mock SMTP ready\r\n");
-    socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
-      while (buffer.includes("\r\n")) {
-        const boundary = buffer.indexOf("\r\n");
-        const line = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        if (inData) {
-          if (line === ".") {
-            inData = false;
-            emails.push(emailData);
-            emailData = "";
-            socket.write("250 message accepted\r\n");
-          } else {
-            emailData += `${line}\r\n`;
-          }
-          continue;
-        }
-        if (/^(EHLO|HELO)/i.test(line)) socket.write("250-mock.local\r\n250 SIZE 1000000\r\n");
-        else if (/^(MAIL FROM|RCPT TO)/i.test(line)) socket.write("250 ok\r\n");
-        else if (/^DATA/i.test(line)) {
-          inData = true;
-          socket.write("354 end with dot\r\n");
-        } else if (/^QUIT/i.test(line)) {
-          socket.write("221 bye\r\n");
-          socket.end();
-        } else socket.write("250 ok\r\n");
+function mockSupabaseServer() {
+  const users = new Map();
+  const accessTokens = new Map();
+  let nextId = 1;
+  return createServer(async (request, response) => {
+    const url = new URL(request.url, "http://localhost");
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    const send = (status, payload) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(payload));
+    };
+    if (url.pathname === "/__test/confirm" && request.method === "POST") {
+      const user = users.get(body.email);
+      if (!user) return send(404, { msg: "User not found" });
+      user.email_confirmed_at = new Date().toISOString();
+      return send(200, { confirmed: true });
+    }
+    if (url.pathname === "/auth/v1/signup" && request.method === "POST") {
+      if (users.has(body.email)) return send(400, { msg: "User already registered" });
+      const user = {
+        id: `00000000-0000-4000-8000-${String(nextId++).padStart(12, "0")}`,
+        email: body.email,
+        user_metadata: body.data,
+        email_confirmed_at: null,
+      };
+      users.set(user.email, { ...user, password: body.password });
+      return send(200, { user });
+    }
+    if (url.pathname === "/auth/v1/token" && request.method === "POST") {
+      const user = users.get(body.email);
+      if (url.searchParams.get("grant_type") === "password") {
+        if (!user || user.password !== body.password) return send(400, { msg: "Invalid login credentials" });
+        if (!user.email_confirmed_at) return send(400, { msg: "Email not confirmed" });
+        const accessToken = `access-token-${user.id}`;
+        const refreshToken = `refresh-token-${user.id}`;
+        accessTokens.set(accessToken, user.email);
+        return send(200, { access_token: accessToken, refresh_token: refreshToken, expires_in: 3600, user });
       }
-    });
+      if (url.searchParams.get("grant_type") === "refresh_token") {
+        const email = [...users.values()].find((candidate) => `refresh-token-${candidate.id}` === body.refresh_token)?.email;
+        const refreshedUser = users.get(email);
+        if (!refreshedUser) return send(400, { msg: "Invalid refresh token" });
+        const accessToken = `refreshed-access-${refreshedUser.id}`;
+        accessTokens.set(accessToken, email);
+        return send(200, { access_token: accessToken, refresh_token: body.refresh_token, expires_in: 3600, user: refreshedUser });
+      }
+    }
+    if (url.pathname === "/auth/v1/user") {
+      const accessToken = request.headers.authorization?.replace(/^Bearer /, "");
+      const email = accessTokens.get(accessToken);
+      const user = users.get(email);
+      if (!user) return send(401, { msg: "Invalid token" });
+      if (request.method === "GET") return send(200, user);
+      if (request.method === "PUT") {
+        user.password = body.password;
+        return send(200, user);
+      }
+    }
+    if (url.pathname === "/auth/v1/logout" && request.method === "POST") {
+      const accessToken = request.headers.authorization?.replace(/^Bearer /, "");
+      accessTokens.delete(accessToken);
+      response.writeHead(204);
+      return response.end();
+    }
+    if (url.pathname === "/auth/v1/recover" && request.method === "POST") {
+      return send(200, {});
+    }
+    send(404, { msg: "Not found" });
   });
 }
 
@@ -280,11 +315,10 @@ test("admin offer and manually reviewed sell-order lifecycle", async (t) => {
 test("email-verified accounts, user ads, and both direct P2P order directions", async (t) => {
   const workingDir = await mkdtemp(path.join(os.tmpdir(), "orbit-p2p-users-test-"));
   const priceServer = mockPriceServer();
-  const emails = [];
-  const smtpServer = mockSmtpServer(emails);
-  const [pricePort, smtpPort, port] = await Promise.all([
+  const supabaseServer = mockSupabaseServer();
+  const [pricePort, supabasePort, port] = await Promise.all([
     listen(priceServer),
-    listen(smtpServer),
+    listen(supabaseServer),
     unusedPort(),
   ]);
   const databasePath = path.join(workingDir, "users.sqlite");
@@ -301,12 +335,8 @@ test("email-verified accounts, user ads, and both direct P2P order directions", 
       APP_SECRET: "test-session-secret-".padEnd(40, "x"),
       PII_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString("base64"),
       PUBLIC_BASE_URL: `http://127.0.0.1:${port}`,
-      SMTP_HOST: "127.0.0.1",
-      SMTP_PORT: String(smtpPort),
-      SMTP_SECURE: "0",
-      SMTP_USER: "",
-      SMTP_PASSWORD: "",
-      SMTP_FROM: "Orbit Test <no-reply@example.test>",
+      SUPABASE_URL: `http://127.0.0.1:${supabasePort}`,
+      SUPABASE_ANON_KEY: "test-supabase-anon-key",
       TEST_PRICE_API_URL: `http://127.0.0.1:${pricePort}/simple/price`,
     },
     stdio: "ignore",
@@ -319,7 +349,7 @@ test("email-verified accounts, user ads, and both direct P2P order directions", 
       child.kill("SIGTERM");
       await closed;
     }
-    await Promise.all([close(priceServer), close(smtpServer)]);
+    await Promise.all([close(priceServer), close(supabaseServer)]);
     await rm(workingDir, { recursive: true, force: true });
   });
 
@@ -342,25 +372,30 @@ test("email-verified accounts, user ads, and both direct P2P order directions", 
   });
   assert.equal(sellerRegistered.response.status, 202);
   assert.equal(buyerRegistered.response.status, 202);
-  assert.equal(emails.length, 2);
   const unverifiedLogin = await jsonRequest(`${baseUrl}/api/auth/login`, "POST", {
     email: "seller@example.test",
     password: "strong-test-password-1",
   });
   assert.equal(unverifiedLogin.response.status, 403);
 
-  const tokenForEmail = (email) => {
-    const message = emails.find((value) => value.includes(email));
-    const decoded = message?.replace(/=\r?\n/g, "").replace(/=([A-F0-9]{2})/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
-    const match = decoded?.match(/\/verify\?token=([A-Za-z0-9_-]{40,60})/);
-    assert.ok(match, `verification token not found for ${email}`);
-    return match[1];
-  };
-  const sellerVerified = await jsonRequest(`${baseUrl}/api/auth/verify?token=${tokenForEmail("seller@example.test")}`, "GET");
-  const buyerVerified = await jsonRequest(`${baseUrl}/api/auth/verify?token=${tokenForEmail("buyer@example.test")}`, "GET");
-  assert.equal(sellerVerified.response.status, 200);
-  assert.equal(buyerVerified.response.status, 200);
-  assert.equal((await jsonRequest(`${baseUrl}/api/auth/verify?token=${tokenForEmail("seller@example.test")}`, "GET")).response.status, 400);
+  for (const email of ["seller@example.test", "buyer@example.test"]) {
+    const confirmed = await jsonRequest(`http://127.0.0.1:${supabasePort}/__test/confirm`, "POST", { email });
+    assert.equal(confirmed.response.status, 200);
+  }
+  const callbackTokens = await jsonRequest(
+    `http://127.0.0.1:${supabasePort}/auth/v1/token?grant_type=password`,
+    "POST",
+    { email: "seller@example.test", password: "strong-test-password-1" },
+  );
+  const exchangedSession = await jsonRequest(`${baseUrl}/api/auth/exchange`, "POST", {
+    accessToken: callbackTokens.payload.access_token,
+    refreshToken: callbackTokens.payload.refresh_token,
+    expiresIn: callbackTokens.payload.expires_in,
+  });
+  assert.equal(exchangedSession.response.status, 200);
+  assert.equal(exchangedSession.payload.user.displayName, "Seller One");
+  const recoveryRequest = await jsonRequest(`${baseUrl}/api/auth/recover`, "POST", { email: "seller@example.test" });
+  assert.equal(recoveryRequest.response.status, 200);
 
   const signIn = async (email, password) => {
     const result = await jsonRequest(`${baseUrl}/api/auth/login`, "POST", { email, password });
@@ -511,6 +546,8 @@ test("email-verified accounts, user ads, and both direct P2P order directions", 
   const encryptedDb = new DatabaseSync(databasePath, { readOnly: true });
   const storedPayout = encryptedDb.prepare("SELECT payout_details_enc FROM user_ads WHERE id = ?").get(sellerAdId).payout_details_enc;
   assert.ok(!storedPayout.includes("seller.test@bank"));
+  const userSchema = encryptedDb.prepare("PRAGMA table_info(users)").all().map((column) => column.name);
+  assert.equal(userSchema.includes("password_hash"), false);
   encryptedDb.close();
 
   const adminLogin = await jsonRequest(`${baseUrl}/api/admin/login`, "POST", { password: adminPassword });
@@ -527,4 +564,78 @@ test("email-verified accounts, user ads, and both direct P2P order directions", 
   assert.equal(deactivated.response.status, 200);
   const marketAfterModeration = await jsonRequest(`${baseUrl}/api/market?intent=buy`, "GET");
   assert.equal(marketAfterModeration.payload.ads.length, 0);
+});
+
+test("legacy local user records migrate without breaking ad ownership", async (t) => {
+  const workingDir = await mkdtemp(path.join(os.tmpdir(), "orbit-p2p-migration-test-"));
+  const databasePath = path.join(workingDir, "legacy.sqlite");
+  const legacyDb = new DatabaseSync(databasePath);
+  legacyDb.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      verified_at TEXT,
+      verification_hash TEXT,
+      verification_expires TEXT,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO users VALUES (7, 'legacy@example.test', 'Legacy User', 'salt', 'hash', NULL, NULL, NULL, '2025-01-01T00:00:00.000Z');
+    CREATE TABLE user_ads (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+      network TEXT NOT NULL,
+      wallet_address TEXT,
+      margin_pct REAL NOT NULL,
+      min_micro INTEGER NOT NULL,
+      max_micro INTEGER NOT NULL,
+      available_micro INTEGER NOT NULL,
+      methods_json TEXT NOT NULL,
+      payout_details_enc TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO user_ads (id, user_id, side, network, margin_pct, min_micro, max_micro, available_micro, methods_json, created_at, updated_at)
+      VALUES (11, 7, 'buy', 'TRC20', 0, 1000000, 5000000, 5000000, '["UPI"]', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+  `);
+  legacyDb.close();
+  const port = await unusedPort();
+  const child = spawn(process.execPath, ["--experimental-sqlite", "server.js"], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      NODE_ENV: "test",
+      COOKIE_SECURE: "0",
+      PORT: String(port),
+      DATABASE_PATH: databasePath,
+      ADMIN_PASSWORD: "test-admin-password-never-use-in-production",
+      APP_SECRET: "test-session-secret-".padEnd(40, "x"),
+      PII_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString("base64"),
+    },
+    stdio: "ignore",
+  });
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = new Promise((resolve) => child.once("close", resolve));
+      child.kill("SIGTERM");
+      await closed;
+    }
+    await rm(workingDir, { recursive: true, force: true });
+  });
+
+  await waitForServer(baseUrl, child);
+  const migratedDb = new DatabaseSync(databasePath, { readOnly: true });
+  const columns = migratedDb.prepare("PRAGMA table_info(users)").all().map((column) => column.name);
+  assert.equal(columns.includes("password_hash"), false);
+  assert.equal(migratedDb.prepare("SELECT id, email FROM users").get().id, 7);
+  assert.equal(migratedDb.prepare("SELECT user_id FROM user_ads WHERE id = 11").get().user_id, 7);
+  assert.deepEqual(migratedDb.prepare("PRAGMA foreign_key_check").all(), []);
+  migratedDb.close();
 });
