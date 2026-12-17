@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#080b12" />
+    <meta name="description" content="Manage P2P USDT sell offers and manually review orders." />
+    <title>Orbit P2P — Admin</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/admin.css" />
+    <script src="/admin.js" defer></script>
+  </head>
+  <body class="admin-body">
+    <header class="topbar admin-topbar">
+      <a class="brand" href="/" aria-label="Orbit P2P marketplace">
+        <span class="brand-mark" aria-hidden="true">◈</span>
+        <span>orbit<span class="brand-light">p2p</span></span>
+      </a>
+      <div class="admin-nav-right">
+        <span class="admin-label">OPERATOR CONSOLE</span>
+        <a class="admin-link" href="/">View marketplace ↗</a>
+        <button class="secondary-button logout-button" id="logout-button" type="button" hidden>Sign out</button>
+      </div>
+    </header>
+
+    <main class="admin-shell">
+      <section class="login-panel" id="login-panel">
+        <div class="login-orbit" aria-hidden="true">⌑</div>
+        <div class="eyebrow"><span class="eyebrow-line"></span> RESTRICTED ACCESS</div>
+        <h1>Operator <span>sign in.</span></h1>
+        <p>Access offer configuration, private payout details, and manual order review.</p>
+        <form id="login-form">
+          <label class="input-label" for="admin-password">Admin password</label>
+          <input class="form-control" id="admin-password" type="password" minlength="14" autocomplete="current-password" required />
+          <button class="primary-button" id="login-button" type="submit">Sign in securely <span>→</span></button>
+          <p class="form-error" id="login-error" role="alert"></p>
+        </form>
+        <div class="login-foot"><span class="lock-icon">⌑</span> HttpOnly session · Rate-limited sign-in</div>
+      </section>
+
+      <section id="admin-app" hidden>
+        <div class="admin-heading">
+          <div>
+            <div class="eyebrow"><span class="eyebrow-line"></span> ADMINISTRATION</div>
+            <h1>Trade <span>operations.</span></h1>
+            <p>Manage buyer offers and review each transfer manually.</p>
+          </div>
+          <span class="operator-pill"><span></span> Signed in as operator</span>
+        </div>
+
+        <div class="admin-warning">
+          <strong>Non-custodial operation</strong>
+          <span>The platform never holds USDT. Users transfer crypto and fiat directly. Verify every transaction on the correct chain and confirm payment independently; status changes here do not move funds.</span>
+        </div>
+
+        <div class="admin-metrics">
+          <article><span>Active buyer offers</span><strong id="metric-offers">0</strong><small>Visible on the marketplace</small></article>
+          <article><span>Orders needing review</span><strong id="metric-open">0</strong><small>Not completed or cancelled</small></article>
+          <article><span>Total orders</span><strong id="metric-total">0</strong><small>Latest 200 shown below</small></article>
+        </div>
+
+        <section class="admin-card">
+          <div class="admin-card-heading">
+            <div><div class="eyebrow"><span class="eyebrow-line"></span> BUYER DIRECTORY</div><h2>Create a sell offer</h2></div>
+            <span class="secure-tag">Wallets are public addresses only</span>
+          </div>
+          <form id="offer-form" class="offer-form">
+            <input id="offer-id" name="offerId" type="hidden" />
+            <label class="input-label">Buyer / merchant name<input class="form-control" name="buyerName" maxlength="60" required /></label>
+            <label class="input-label">USDT network
+              <select class="form-control" name="network" required>
+                <option value="TRC20">TRC20 (Tron)</option>
+                <option value="ERC20">ERC20 (Ethereum)</option>
+                <option value="BEP20">BEP20 (BNB Smart Chain)</option>
+              </select>
+            </label>
+            <label class="input-label wide-field">Buyer receive address<input class="form-control" name="walletAddress" spellcheck="false" autocomplete="off" required /></label>
+            <label class="input-label">Rate (INR per USDT)<input class="form-control" name="rateInr" type="number" min="0.01" step="0.01" required /></label>
+            <label class="input-label">Minimum amount<input class="form-control" name="minUsdt" type="number" min="0.000001" step="0.000001" required /></label>
+            <label class="input-label">Maximum per order<input class="form-control" name="maxUsdt" type="number" min="0.000001" step="0.000001" required /></label>
+            <label class="input-label">Available USDT<input class="form-control" name="availableUsdt" type="number" min="0.000001" step="0.000001" required /></label>
+            <fieldset class="method-fieldset">
+              <legend>Accepted payout methods</legend>
+              <label><input type="checkbox" name="methods" value="UPI" /> UPI</label>
+              <label><input type="checkbox" name="methods" value="Bank Transfer" /> Bank transfer</label>
+            </fieldset>
+            <div class="offer-form-actions">
+              <p>Use an address you control and verify the selected chain. Never enter a seed phrase or private key.</p>
+              <button class="secondary-button" id="cancel-edit" type="button" hidden>Cancel edit</button>
+              <button class="primary-button" id="offer-submit" type="submit">Publish buyer offer <span>→</span></button>
+            </div>
+            <p class="form-error form-wide" id="offer-error" role="alert"></p>
+          </form>
+        </section>
+
+        <section class="admin-card">
+          <div class="admin-card-heading">
+            <div><div class="eyebrow"><span class="eyebrow-line"></span> PUBLIC LISTINGS</div><h2>Buyer offers</h2></div>
+            <button type="button" class="secondary-button" id="refresh-button">Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Buyer / network</th><th>Receive address</th><th>Rate / limits</th><th>Methods / availability</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody id="offers-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="admin-card">
+          <div class="admin-card-heading">
+            <div><div class="eyebrow"><span class="eyebrow-line"></span> MANUAL SETTLEMENT</div><h2>Orders to review</h2></div>
+            <span class="secure-tag">Seller payout details are encrypted at rest</span>
+          </div>
+          <p class="section-note">Review transaction hashes on the selected blockchain explorer. Confirm fiat only after checking directly with the recipient. This dashboard does not contact banks or blockchains.</p>
+          <div class="table-wrap orders-wrap">
+            <table>
+              <thead><tr><th>Order / status</th><th>Buyer / network</th><th>Seller payout details</th><th>USDT / hash</th><th>INR estimate</th><th>Operator action</th></tr></thead>
+              <tbody id="orders-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+    </main>
+    <div class="toast" id="admin-toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
