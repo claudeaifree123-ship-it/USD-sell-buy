@@ -11,6 +11,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import nodemailer from "nodemailer";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
@@ -19,11 +20,20 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? "";
 const APP_SECRET = process.env.APP_SECRET ?? "";
 const PII_KEY = Buffer.from(process.env.PII_ENCRYPTION_KEY ?? "", "base64");
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const USER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 16 * 1024;
 const MICRO_USDT = 1_000_000;
 const MAX_ORDER_MICRO = 1_000_000 * MICRO_USDT;
+const PRICE_CURRENCIES = ["inr", "usd", "eur"];
+const PRICE_API_URL = process.env.NODE_ENV === "test" && process.env.TEST_PRICE_API_URL
+  ? process.env.TEST_PRICE_API_URL
+  : "https://api.coingecko.com/api/v3/simple/price";
 const sessions = new Map();
+const userSessions = new Map();
 const loginAttempts = new Map();
+const userLoginAttempts = new Map();
+const registrationAttempts = new Map();
+const adAttempts = new Map();
 const orderAttempts = new Map();
 const priceCache = { data: null, fetchedAt: 0 };
 const trustProxy = process.env.TRUST_PROXY === "1";
@@ -86,6 +96,56 @@ database.exec(`
   );
   CREATE INDEX IF NOT EXISTS orders_created_idx ON orders(created_at DESC);
   CREATE UNIQUE INDEX IF NOT EXISTS orders_tx_hash_unique ON orders(tx_hash) WHERE tx_hash IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    verified_at TEXT,
+    verification_hash TEXT,
+    verification_expires TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS user_ads (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+    network TEXT NOT NULL,
+    wallet_address TEXT,
+    margin_pct REAL NOT NULL,
+    min_micro INTEGER NOT NULL,
+    max_micro INTEGER NOT NULL,
+    available_micro INTEGER NOT NULL,
+    methods_json TEXT NOT NULL,
+    payout_details_enc TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS user_ads_market_idx ON user_ads(active, side, created_at DESC);
+  CREATE INDEX IF NOT EXISTS user_ads_owner_idx ON user_ads(user_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS user_orders (
+    id TEXT PRIMARY KEY,
+    ad_id INTEGER NOT NULL REFERENCES user_ads(id),
+    intent TEXT NOT NULL CHECK (intent IN ('buy', 'sell')),
+    buyer_user_id INTEGER NOT NULL REFERENCES users(id),
+    seller_user_id INTEGER NOT NULL REFERENCES users(id),
+    amount_micro INTEGER NOT NULL,
+    rate_paise INTEGER NOT NULL,
+    payout_paise INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    network TEXT NOT NULL,
+    crypto_recipient_wallet TEXT NOT NULL,
+    payout_details_enc TEXT NOT NULL,
+    status TEXT NOT NULL,
+    tx_hash TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS user_orders_created_idx ON user_orders(created_at DESC);
+  CREATE INDEX IF NOT EXISTS user_orders_participants_idx ON user_orders(buyer_user_id, seller_user_id, created_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS user_orders_tx_hash_unique ON user_orders(tx_hash) WHERE tx_hash IS NOT NULL;
 `);
 await chmod(DATABASE_PATH, 0o600);
 
@@ -104,9 +164,29 @@ const statements = {
     SELECT orders.* FROM orders WHERE orders.id = ?
   `),
 };
+const verificationMailer = process.env.SMTP_HOST && process.env.SMTP_FROM
+  ? nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT ?? 587),
+    secure: process.env.SMTP_SECURE === "1",
+    auth: process.env.SMTP_USER
+      ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD ?? "" }
+      : undefined,
+  })
+  : null;
 
 function now() {
   return new Date().toISOString();
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character]);
 }
 
 function jsonResponse(response, status, body, extraHeaders = {}) {
@@ -261,6 +341,74 @@ function authenticatedSession(request, response, checkCsrf = false) {
   return { id, session };
 }
 
+function issueUserSession(response, userId) {
+  for (const [sessionId, session] of userSessions) {
+    if (session.expiresAt <= Date.now()) userSessions.delete(sessionId);
+  }
+  const id = randomBytes(32).toString("base64url");
+  const csrf = randomBytes(24).toString("base64url");
+  userSessions.set(id, { userId, csrf, expiresAt: Date.now() + USER_SESSION_TTL_MS });
+  const signature = createHmac("sha256", APP_SECRET).update(`user:${id}`).digest("base64url");
+  const attributes = [`orbit_user=${id}.${signature}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${USER_SESSION_TTL_MS / 1000}`];
+  if (secureCookie) attributes.push("Secure");
+  response.setHeader("Set-Cookie", attributes.join("; "));
+  return csrf;
+}
+
+function authenticatedUser(request, response, checkCsrf = false) {
+  const value = cookieMap(request).orbit_user;
+  if (!value) {
+    fail(response, 401, "Sign in to continue.");
+    return null;
+  }
+  const [id, signature] = value.split(".");
+  if (!id || !signature) {
+    fail(response, 401, "Your session is invalid. Sign in again.");
+    return null;
+  }
+  const expected = createHmac("sha256", APP_SECRET).update(`user:${id}`).digest("base64url");
+  const supplied = Buffer.from(signature);
+  const expectedBytes = Buffer.from(expected);
+  if (supplied.length !== expectedBytes.length || !timingSafeEqual(supplied, expectedBytes)) {
+    fail(response, 401, "Your session is invalid. Sign in again.");
+    return null;
+  }
+  const session = userSessions.get(id);
+  if (!session || session.expiresAt < Date.now()) {
+    userSessions.delete(id);
+    fail(response, 401, "Your session expired. Sign in again.");
+    return null;
+  }
+  if (checkCsrf && request.headers["x-csrf-token"] !== session.csrf) {
+    fail(response, 403, "Session token is missing or invalid.");
+    return null;
+  }
+  const user = database.prepare("SELECT id, email, display_name, verified_at FROM users WHERE id = ?").get(session.userId);
+  if (!user || !user.verified_at) {
+    fail(response, 403, "Verify your email address before continuing.");
+    return null;
+  }
+  return { id, session, user };
+}
+
+function sessionCookie(name) {
+  const attributes = [`${name}=`, "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=0"];
+  if (secureCookie) attributes.push("Secure");
+  return attributes.join("; ");
+}
+
+function rateLimit(store, key, limit, windowMs) {
+  const attempts = store.get(key) ?? { count: 0, resetAt: Date.now() + windowMs };
+  if (attempts.resetAt < Date.now()) {
+    attempts.count = 0;
+    attempts.resetAt = Date.now() + windowMs;
+  }
+  if (attempts.count >= limit) return Math.ceil((attempts.resetAt - Date.now()) / 1000);
+  attempts.count += 1;
+  store.set(key, attempts);
+  return 0;
+}
+
 function getClientKey(request) {
   if (trustProxy) {
     const forwardedFor = request.headers["x-forwarded-for"];
@@ -322,6 +470,45 @@ function payoutDetails(body, method) {
   return { type: "Bank Transfer", accountHolder, accountNumber, ifsc };
 }
 
+function payoutDetailsForMethods(input, methods) {
+  const details = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const result = {};
+  for (const method of methods) {
+    const raw = details[method === "UPI" ? "upi" : "bank"] ?? details;
+    result[method] = payoutDetails({ payoutDetails: raw }, method);
+  }
+  return result;
+}
+
+function validateUserAd(body) {
+  const side = String(body.side ?? "");
+  const network = String(body.network ?? "");
+  const methods = Array.isArray(body.methods) ? [...new Set(body.methods)] : [];
+  const marginPct = Number(body.marginPct);
+  if (!["buy", "sell"].includes(side)) throw validationError("Choose whether you want to buy or sell USDT.");
+  if (!["TRC20", "ERC20", "BEP20"].includes(network)) throw validationError("Choose a supported USDT network.");
+  if (!Number.isFinite(marginPct) || marginPct <= -100) throw validationError("The live-price margin must be a finite value greater than -100%.");
+  if (!methods.length || methods.some((method) => !["UPI", "Bank Transfer"].includes(method))) {
+    throw validationError("Choose UPI, Bank Transfer, or both as accepted payment methods.");
+  }
+  const minMicro = parseMicro(body.minUsdt, "Minimum amount");
+  const maxMicro = parseMicro(body.maxUsdt, "Maximum amount");
+  const availableMicro = parseMicro(body.availableUsdt, "Available amount");
+  if (minMicro > maxMicro || maxMicro > availableMicro || maxMicro > MAX_ORDER_MICRO) {
+    throw validationError("Set minimum ≤ maximum ≤ available amount; maximum order size is 1,000,000 USDT.");
+  }
+  if (side === "buy") {
+    const walletAddress = String(body.walletAddress ?? "").trim();
+    if (!validateWallet(network, walletAddress)) throw validationError(`Wallet address does not match ${network}.`);
+    return { side, network, walletAddress, marginPct, minMicro, maxMicro, availableMicro, methods, payoutDetailsEnc: null };
+  }
+  const payoutDetailsValue = payoutDetailsForMethods(body.payoutDetails, methods);
+  return {
+    side, network, walletAddress: null, marginPct, minMicro, maxMicro, availableMicro, methods,
+    payoutDetailsEnc: encryptJson(payoutDetailsValue),
+  };
+}
+
 function orderResponse(row) {
   return {
     id: row.id,
@@ -349,44 +536,459 @@ function sellerOrder(request, response, row) {
   return true;
 }
 
-async function livePrice(response, url) {
-  const currencies = ["inr", "usd", "eur"];
-  const requested = (url.searchParams.get("currencies") ?? "inr").toLowerCase().split(",");
-  if (!requested.length || requested.some((currency) => !currencies.includes(currency))) {
-    fail(response, 400, "Supported currencies: INR, USD, EUR.");
-    return;
-  }
-  if (priceCache.data && Date.now() - priceCache.fetchedAt < 60_000) {
-    jsonResponse(response, 200, { ...priceCache.data, stale: false });
-    return;
-  }
-  const apiUrl = `https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=${currencies.join(",")}`;
+async function loadPriceData(allowStale = true) {
+  if (priceCache.data && Date.now() - priceCache.fetchedAt < 60_000) return { ...priceCache.data, stale: false };
+  const apiUrl = `${PRICE_API_URL}?ids=tether&vs_currencies=${PRICE_CURRENCIES.join(",")}`;
   try {
     const apiResponse = await fetch(apiUrl, { signal: AbortSignal.timeout(8000), headers: { Accept: "application/json" } });
     if (!apiResponse.ok) throw new Error(`CoinGecko returned HTTP ${apiResponse.status}.`);
     const payload = await apiResponse.json();
     const prices = {};
-    for (const currency of currencies) {
+    for (const currency of PRICE_CURRENCIES) {
       const value = payload?.tether?.[currency];
       if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new Error(`CoinGecko did not return a valid ${currency.toUpperCase()} price.`);
       prices[currency.toUpperCase()] = value;
     }
     priceCache.data = { source: "CoinGecko", prices, fetchedAt: now() };
     priceCache.fetchedAt = Date.now();
-    jsonResponse(response, 200, { ...priceCache.data, stale: false });
+    return { ...priceCache.data, stale: false };
   } catch (error) {
-    if (priceCache.data) {
-      jsonResponse(response, 200, { ...priceCache.data, stale: true, warning: `Live price refresh failed: ${error.message}` });
+    if (allowStale && priceCache.data) return { ...priceCache.data, stale: true, warning: `Live price refresh failed: ${error.message}` };
+    throw Object.assign(new Error(`Live USDT price unavailable: ${error.message}`), { status: 502 });
+  }
+}
+
+async function livePrice(response, url) {
+  const requested = (url.searchParams.get("currencies") ?? "inr").toLowerCase().split(",");
+  if (!requested.length || requested.some((currency) => !PRICE_CURRENCIES.includes(currency))) {
+    fail(response, 400, "Supported currencies: INR, USD, EUR.");
+    return;
+  }
+  try {
+    jsonResponse(response, 200, await loadPriceData(true));
+  } catch (error) {
+    fail(response, error.status ?? 502, error.message);
+  }
+}
+
+async function liveSpotInr() {
+  const prices = await loadPriceData(false);
+  return prices.prices.INR;
+}
+
+function userInfo(user) {
+  return { id: user.id, email: user.email, displayName: user.display_name, verified: Boolean(user.verified_at) };
+}
+
+function verificationTokenHash(token) {
+  return createHmac("sha256", APP_SECRET).update(`verify:${token}`).digest("hex");
+}
+
+function verificationConfigurationError() {
+  if (!verificationMailer || !process.env.PUBLIC_BASE_URL || !process.env.SMTP_FROM) {
+    return "Email verification is not configured. Set PUBLIC_BASE_URL and SMTP settings before enabling registration.";
+  }
+  try {
+    const base = new URL(process.env.PUBLIC_BASE_URL);
+    if (!["http:", "https:"].includes(base.protocol) || base.username || base.password) throw new Error();
+    if (process.env.NODE_ENV === "production" && base.protocol !== "https:") throw new Error();
+  } catch {
+    return "PUBLIC_BASE_URL must be a valid HTTPS URL in production.";
+  }
+  return "";
+}
+
+async function sendVerificationEmail(user, token) {
+  const verifyUrl = new URL("/verify", process.env.PUBLIC_BASE_URL);
+  verifyUrl.searchParams.set("token", token);
+  await verificationMailer.sendMail({
+    from: process.env.SMTP_FROM,
+    to: user.email,
+    subject: "Verify your Orbit P2P email",
+    text: `Hello ${user.display_name},\n\nVerify your email address to activate your P2P account:\n${verifyUrl.href}\n\nThis link expires in 24 hours. If you did not request this account, ignore this email.`,
+    html: `<p>Hello ${escapeHtml(user.display_name)},</p><p>Verify your email address to activate your P2P account.</p><p><a href="${verifyUrl.href}">Verify email address</a></p><p>This link expires in 24 hours. If you did not request this account, ignore this email.</p>`,
+  });
+}
+
+function formatUserAd(row, spotInr, includePrivate = false) {
+  let rateInr = null;
+  if (Number.isFinite(spotInr) && spotInr > 0) {
+    const ratePaise = Math.round(spotInr * (1 + row.margin_pct / 100) * 100);
+    if (!Number.isSafeInteger(ratePaise) || ratePaise < 1) throw validationError("This ad's live-price margin results in an invalid INR rate.");
+    rateInr = ratePaise / 100;
+  }
+  return {
+    id: row.id,
+    ownerId: row.user_id,
+    displayName: row.display_name,
+    side: row.side,
+    network: row.network,
+    marginPct: row.margin_pct,
+    rateInr,
+    minUsdt: formatMicro(row.min_micro),
+    maxUsdt: formatMicro(row.max_micro),
+    availableUsdt: formatMicro(row.available_micro),
+    methods: JSON.parse(row.methods_json),
+    active: Boolean(row.active),
+    createdAt: row.created_at,
+    ...(includePrivate ? {
+      walletAddress: row.wallet_address,
+      payoutDetails: row.payout_details_enc ? decryptJson(row.payout_details_enc) : null,
+    } : {}),
+  };
+}
+
+function formatUserOrder(row, userId) {
+  const isBuyer = row.buyer_user_id === userId;
+  return {
+    id: row.id,
+    intent: row.intent,
+    isBuyer,
+    counterpartyName: isBuyer ? row.seller_name : row.buyer_name,
+    amountUsdt: formatMicro(row.amount_micro),
+    rateInr: row.rate_paise / 100,
+    payoutInr: row.payout_paise / 100,
+    method: row.method,
+    network: row.network,
+    walletAddress: row.crypto_recipient_wallet,
+    payoutDetails: decryptJson(row.payout_details_enc),
+    status: row.status,
+    txHash: row.tx_hash,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function userOrderById(id) {
+  return database.prepare(`
+    SELECT o.*, buyer.display_name AS buyer_name, seller.display_name AS seller_name
+    FROM user_orders o
+    JOIN users buyer ON buyer.id = o.buyer_user_id
+    JOIN users seller ON seller.id = o.seller_user_id
+    WHERE o.id = ?
+  `).get(id);
+}
+
+async function handleAuthApi(request, response, url) {
+  const { pathname } = url;
+  if (pathname === "/api/auth/verify" && request.method === "GET") {
+    const token = url.searchParams.get("token") ?? "";
+    if (!/^[A-Za-z0-9_-]{40,60}$/.test(token)) return fail(response, 400, "This verification link is invalid or expired.");
+    const user = database.prepare("SELECT id, verification_expires FROM users WHERE verification_hash = ?").get(verificationTokenHash(token));
+    if (!user || !user.verification_expires || Date.parse(user.verification_expires) < Date.now()) {
+      return fail(response, 400, "This verification link is invalid or expired. Request a new one by signing up again.");
+    }
+    database.prepare("UPDATE users SET verified_at = ?, verification_hash = NULL, verification_expires = NULL WHERE id = ?")
+      .run(now(), user.id);
+    jsonResponse(response, 200, { verified: true, message: "Email verified. You can now sign in and publish ads." });
+    return;
+  }
+  if (pathname === "/api/auth/register" && request.method === "POST") {
+    const key = getClientKey(request);
+    const retryAfter = rateLimit(registrationAttempts, key, 5, 15 * 60 * 1000);
+    if (retryAfter) return jsonResponse(response, 429, { error: "Too many registration attempts. Try again later." }, { "Retry-After": String(retryAfter) });
+    const configError = verificationConfigurationError();
+    if (configError) return fail(response, 503, configError);
+    const body = await readJson(request);
+    const email = String(body.email ?? "").trim().toLowerCase();
+    const displayName = String(body.displayName ?? "").trim();
+    const password = String(body.password ?? "");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 254) throw validationError("Enter a valid email address.");
+    if (displayName.length < 2 || displayName.length > 32) throw validationError("Display name must be 2–32 characters.");
+    if (password.length < 12 || password.length > 128) throw validationError("Password must be 12–128 characters.");
+    let user = database.prepare("SELECT id, email, display_name, verified_at FROM users WHERE email = ?").get(email);
+    if (!user) {
+      const salt = randomBytes(16);
+      const passwordHash = scryptSync(password, salt, 64).toString("base64");
+      const result = database.prepare(`
+        INSERT INTO users (email, display_name, password_salt, password_hash, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(email, displayName, salt.toString("base64"), passwordHash, now());
+      user = database.prepare("SELECT id, email, display_name, verified_at FROM users WHERE id = ?").get(Number(result.lastInsertRowid));
+    }
+    if (!user.verified_at) {
+      const token = randomBytes(32).toString("base64url");
+      database.prepare("UPDATE users SET verification_hash = ?, verification_expires = ? WHERE id = ?")
+        .run(verificationTokenHash(token), new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), user.id);
+      try {
+        await sendVerificationEmail(user, token);
+      } catch {
+        database.prepare("UPDATE users SET verification_hash = NULL, verification_expires = NULL WHERE id = ?").run(user.id);
+        return fail(response, 502, "Verification email could not be sent. Check SMTP settings and try again.");
+      }
+    }
+    jsonResponse(response, 202, { message: "If this address can be registered, a verification link has been sent. Check your inbox." });
+    return;
+  }
+  if (pathname === "/api/auth/login" && request.method === "POST") {
+    const key = getClientKey(request);
+    const retryAfter = rateLimit(userLoginAttempts, key, 8, 15 * 60 * 1000);
+    if (retryAfter) return jsonResponse(response, 429, { error: "Too many sign-in attempts. Try again later." }, { "Retry-After": String(retryAfter) });
+    const body = await readJson(request);
+    const email = String(body.email ?? "").trim().toLowerCase();
+    const password = String(body.password ?? "");
+    if (password.length > 128) return fail(response, 400, "Password is too long.");
+    const user = database.prepare("SELECT * FROM users WHERE email = ?").get(email);
+    const salt = user ? Buffer.from(user.password_salt, "base64") : Buffer.from(APP_SECRET);
+    const candidate = scryptSync(password, salt, 64);
+    const expected = user ? Buffer.from(user.password_hash, "base64") : Buffer.alloc(64);
+    if (!user || candidate.length !== expected.length || !timingSafeEqual(candidate, expected)) {
+      return fail(response, 401, "Email or password is incorrect.");
+    }
+    if (!user.verified_at) return fail(response, 403, "Verify your email address before signing in.");
+    const csrfToken = issueUserSession(response, user.id);
+    jsonResponse(response, 200, { user: userInfo(user), csrfToken });
+    return;
+  }
+  if (pathname === "/api/auth/me" && request.method === "GET") {
+    const session = authenticatedUser(request, response);
+    if (session) jsonResponse(response, 200, { user: userInfo(session.user), csrfToken: session.session.csrf });
+    return;
+  }
+  if (pathname === "/api/auth/logout" && request.method === "POST") {
+    const session = authenticatedUser(request, response, true);
+    if (!session) return;
+    userSessions.delete(session.id);
+    jsonResponse(response, 200, { authenticated: false }, { "Set-Cookie": sessionCookie("orbit_user") });
+    return;
+  }
+  fail(response, 404, "Authentication endpoint not found.");
+}
+
+async function handleMarketApi(request, response, url) {
+  if (request.method !== "GET" || url.pathname !== "/api/market") return false;
+  const intent = url.searchParams.get("intent") ?? "buy";
+  if (!["buy", "sell"].includes(intent)) {
+    fail(response, 400, "Choose buy or sell intent.");
+    return true;
+  }
+  try {
+    const spotInr = await liveSpotInr();
+    const adSide = intent === "buy" ? "sell" : "buy";
+    const network = url.searchParams.get("network");
+    const rows = database.prepare(`
+      SELECT a.*, u.display_name
+      FROM user_ads a JOIN users u ON u.id = a.user_id
+      WHERE a.active = 1 AND a.available_micro > 0 AND a.side = ?
+      ORDER BY a.created_at DESC
+    `).all(adSide);
+    const ads = rows
+      .filter((row) => !network || row.network === network)
+      .map((row) => formatUserAd(row, spotInr))
+      .sort((a, b) => intent === "buy" ? a.rateInr - b.rateInr : b.rateInr - a.rateInr);
+    jsonResponse(response, 200, { intent, spotInr, source: "CoinGecko", ads });
+  } catch (error) {
+    fail(response, error.status ?? 502, error.message);
+  }
+  return true;
+}
+
+async function handleUserApi(request, response, url) {
+  const { pathname } = url;
+  const auth = authenticatedUser(request, response, request.method !== "GET");
+  if (!auth) return;
+  if (pathname === "/api/user/ads" && request.method === "GET") {
+    const spot = priceCache.data?.prices.INR ?? null;
+    const rows = database.prepare(`
+      SELECT a.*, u.display_name FROM user_ads a
+      JOIN users u ON u.id = a.user_id WHERE a.user_id = ? ORDER BY a.created_at DESC
+    `).all(auth.user.id);
+    jsonResponse(response, 200, { ads: rows.map((row) => formatUserAd(row, spot, true)) });
+    return;
+  }
+  if (pathname === "/api/user/ads" && request.method === "POST") {
+    const retryAfter = rateLimit(adAttempts, getClientKey(request), 30, 10 * 60 * 1000);
+    if (retryAfter) return jsonResponse(response, 429, { error: "Too many ad changes. Try again later." }, { "Retry-After": String(retryAfter) });
+    const spot = await liveSpotInr();
+    const ad = validateUserAd(await readJson(request));
+    const ratePaise = Math.round(spot * (1 + ad.marginPct / 100) * 100);
+    if (!Number.isSafeInteger(ratePaise) || ratePaise < 1) throw validationError("This margin currently results in an invalid INR price.");
+    const timestamp = now();
+    const result = database.prepare(`
+      INSERT INTO user_ads (user_id, side, network, wallet_address, margin_pct, min_micro, max_micro, available_micro, methods_json, payout_details_enc, active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(auth.user.id, ad.side, ad.network, ad.walletAddress, ad.marginPct, ad.minMicro, ad.maxMicro, ad.availableMicro, JSON.stringify(ad.methods), ad.payoutDetailsEnc, timestamp, timestamp);
+    const row = database.prepare("SELECT a.*, u.display_name FROM user_ads a JOIN users u ON u.id = a.user_id WHERE a.id = ?").get(Number(result.lastInsertRowid));
+    jsonResponse(response, 201, { ad: formatUserAd(row, spot, true) });
+    return;
+  }
+  const adMatch = pathname.match(/^\/api\/user\/ads\/(\d+)$/);
+  if (adMatch && ["PATCH", "DELETE"].includes(request.method)) {
+    const retryAfter = rateLimit(adAttempts, getClientKey(request), 30, 10 * 60 * 1000);
+    if (retryAfter) return jsonResponse(response, 429, { error: "Too many ad changes. Try again later." }, { "Retry-After": String(retryAfter) });
+    const adId = Number(adMatch[1]);
+    const existing = database.prepare("SELECT * FROM user_ads WHERE id = ? AND user_id = ?").get(adId, auth.user.id);
+    if (!existing) return fail(response, 404, "Ad not found.");
+    if (request.method === "DELETE") {
+      database.prepare("UPDATE user_ads SET active = 0, updated_at = ? WHERE id = ?").run(now(), adId);
+      jsonResponse(response, 200, { deactivated: true });
       return;
     }
-    fail(response, 502, `Live USDT price unavailable: ${error.message}`);
+    const spot = await liveSpotInr();
+    const ad = validateUserAd(await readJson(request));
+    const ratePaise = Math.round(spot * (1 + ad.marginPct / 100) * 100);
+    if (!Number.isSafeInteger(ratePaise) || ratePaise < 1) throw validationError("This margin currently results in an invalid INR price.");
+    database.prepare(`
+      UPDATE user_ads SET side = ?, network = ?, wallet_address = ?, margin_pct = ?, min_micro = ?, max_micro = ?,
+        available_micro = ?, methods_json = ?, payout_details_enc = ?, active = 1, updated_at = ? WHERE id = ? AND user_id = ?
+    `).run(ad.side, ad.network, ad.walletAddress, ad.marginPct, ad.minMicro, ad.maxMicro, ad.availableMicro, JSON.stringify(ad.methods), ad.payoutDetailsEnc, now(), adId, auth.user.id);
+    const row = database.prepare("SELECT a.*, u.display_name FROM user_ads a JOIN users u ON u.id = a.user_id WHERE a.id = ?").get(adId);
+    jsonResponse(response, 200, { ad: formatUserAd(row, spot, true) });
+    return;
   }
+  if (pathname === "/api/user/orders" && request.method === "GET") {
+    const rows = database.prepare(`
+      SELECT o.*, buyer.display_name AS buyer_name, seller.display_name AS seller_name
+      FROM user_orders o
+      JOIN users buyer ON buyer.id = o.buyer_user_id
+      JOIN users seller ON seller.id = o.seller_user_id
+      WHERE o.buyer_user_id = ? OR o.seller_user_id = ?
+      ORDER BY o.created_at DESC LIMIT 100
+    `).all(auth.user.id, auth.user.id);
+    jsonResponse(response, 200, { orders: rows.map((row) => formatUserOrder(row, auth.user.id)) });
+    return;
+  }
+  if (pathname === "/api/user/orders" && request.method === "POST") {
+    const retryAfter = rateLimit(orderAttempts, getClientKey(request), 10, 10 * 60 * 1000);
+    if (retryAfter) return jsonResponse(response, 429, { error: "Too many orders. Try again later." }, { "Retry-After": String(retryAfter) });
+    const body = await readJson(request);
+    const intent = String(body.intent ?? "");
+    const adId = Number(body.adId);
+    const method = String(body.method ?? "");
+    if (!["buy", "sell"].includes(intent)) throw validationError("Choose buy or sell intent.");
+    const ad = database.prepare("SELECT * FROM user_ads WHERE id = ? AND active = 1").get(adId);
+    if (!ad || ad.available_micro < 1) return fail(response, 404, "This ad is no longer available.");
+    if (ad.user_id === auth.user.id) return fail(response, 400, "You cannot create an order from your own ad.");
+    if (ad.side !== (intent === "buy" ? "sell" : "buy")) return fail(response, 400, "This ad does not match your selected trade direction.");
+    const methods = JSON.parse(ad.methods_json);
+    if (!methods.includes(method)) return fail(response, 400, "Choose a payment method accepted by this ad.");
+    const amountMicro = parseMicro(body.amountUsdt, "USDT amount");
+    if (amountMicro < ad.min_micro || amountMicro > ad.max_micro || amountMicro > ad.available_micro) {
+      return fail(response, 400, "Amount is outside this ad's limits or available balance.");
+    }
+    const spot = await liveSpotInr();
+    const ratePaise = Math.round(spot * (1 + ad.margin_pct / 100) * 100);
+    if (!Number.isSafeInteger(ratePaise) || ratePaise < 1) return fail(response, 409, "This ad's live price is invalid. Ask its owner to update the margin.");
+    let buyerUserId;
+    let sellerUserId;
+    let walletAddress;
+    let payout;
+    if (intent === "buy") {
+      buyerUserId = auth.user.id;
+      sellerUserId = ad.user_id;
+      walletAddress = String(body.walletAddress ?? "").trim();
+      if (!validateWallet(ad.network, walletAddress)) throw validationError(`Enter a valid ${ad.network} address where you will receive USDT.`);
+      payout = decryptJson(ad.payout_details_enc)[method];
+    } else {
+      buyerUserId = ad.user_id;
+      sellerUserId = auth.user.id;
+      walletAddress = ad.wallet_address;
+      payout = payoutDetails(body, method);
+    }
+    const orderId = randomBytes(16).toString("hex");
+    const payoutPaise = payoutInPaise(amountMicro, ratePaise);
+    const initialStatus = intent === "buy" ? "awaiting_fiat" : "awaiting_crypto";
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      const freshAd = database.prepare("SELECT active, available_micro FROM user_ads WHERE id = ?").get(adId);
+      if (!freshAd?.active || freshAd.available_micro < amountMicro) throw Object.assign(new Error("This ad no longer has enough USDT available."), { status: 409 });
+      database.prepare(`
+        INSERT INTO user_orders (id, ad_id, intent, buyer_user_id, seller_user_id, amount_micro, rate_paise, payout_paise, method, network, crypto_recipient_wallet, payout_details_enc, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(orderId, adId, intent, buyerUserId, sellerUserId, amountMicro, ratePaise, payoutPaise, method, ad.network, walletAddress, encryptJson(payout), initialStatus, now(), now());
+      database.prepare("UPDATE user_ads SET available_micro = available_micro - ?, updated_at = ? WHERE id = ?")
+        .run(amountMicro, now(), adId);
+      database.prepare("INSERT INTO audit_log (order_id, action, created_at) VALUES (?, 'p2p-order:created', ?)")
+        .run(orderId, now());
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      return fail(response, error.status ?? 409, error.message);
+    }
+    const created = userOrderById(orderId);
+    jsonResponse(response, 201, {
+      order: formatUserOrder(created, auth.user.id),
+      disclosure: "Payments are transferred directly between users. Orbit P2P does not hold USDT or INR and cannot reverse or verify transfers.",
+    });
+    return;
+  }
+  const orderMatch = pathname.match(/^\/api\/user\/orders\/([0-9a-f]+)(?:\/action)?$/i);
+  if (orderMatch && request.method === "GET" && !pathname.endsWith("/action")) {
+    const row = userOrderById(orderMatch[1]);
+    if (!row || (row.buyer_user_id !== auth.user.id && row.seller_user_id !== auth.user.id)) return fail(response, 404, "Order not found.");
+    jsonResponse(response, 200, { order: formatUserOrder(row, auth.user.id) });
+    return;
+  }
+  if (orderMatch && pathname.endsWith("/action") && request.method === "POST") {
+    const row = userOrderById(orderMatch[1]);
+    if (!row || (row.buyer_user_id !== auth.user.id && row.seller_user_id !== auth.user.id)) return fail(response, 404, "Order not found.");
+    const body = await readJson(request);
+    const action = String(body.action ?? "");
+    let nextStatus = "";
+    let txHash = null;
+    if (action === "fiat_paid" && auth.user.id === row.buyer_user_id && (
+      (row.intent === "buy" && row.status === "awaiting_fiat") ||
+      (row.intent === "sell" && row.status === "crypto_sent")
+    )) {
+      nextStatus = "fiat_paid";
+    } else if (action === "crypto_sent" && auth.user.id === row.seller_user_id && (
+      (row.intent === "sell" && row.status === "awaiting_crypto") ||
+      (row.intent === "buy" && row.status === "fiat_paid")
+    )) {
+      txHash = String(body.txHash ?? "").trim().replace(/^0x/i, "").toLowerCase();
+      if (!/^[a-fA-F0-9]{64}$/.test(txHash)) throw validationError("Enter a valid 64-character transaction hash.");
+      nextStatus = "crypto_sent";
+    } else if (action === "complete" && (
+      (row.intent === "buy" && auth.user.id === row.buyer_user_id && row.status === "crypto_sent") ||
+      (row.intent === "sell" && auth.user.id === row.seller_user_id && row.status === "fiat_paid")
+    )) {
+      nextStatus = "completed";
+    } else if (action === "dispute" && ["awaiting_fiat", "awaiting_crypto", "fiat_paid", "crypto_sent"].includes(row.status)) {
+      nextStatus = "disputed";
+    } else if (action === "cancel" && (
+      (row.intent === "buy" && auth.user.id === row.buyer_user_id && row.status === "awaiting_fiat") ||
+      (row.intent === "sell" && auth.user.id === row.seller_user_id && row.status === "awaiting_crypto")
+    )) {
+      nextStatus = "cancelled";
+    }
+    if (!nextStatus) return fail(response, 409, `This action is not allowed while the order is ${row.status}.`);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      const updated = database.prepare("UPDATE user_orders SET status = ?, tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE id = ? AND status = ?")
+        .run(nextStatus, txHash, now(), row.id, row.status);
+      if (updated.changes !== 1) throw Object.assign(new Error("Order status changed. Refresh and retry."), { status: 409 });
+      if (nextStatus === "cancelled") {
+        database.prepare("UPDATE user_ads SET available_micro = available_micro + ?, updated_at = ? WHERE id = ?")
+          .run(row.amount_micro, now(), row.ad_id);
+      }
+      database.prepare("INSERT INTO audit_log (order_id, action, created_at) VALUES (?, ?, ?)")
+        .run(row.id, `p2p-order:${row.status}->${nextStatus}`, now());
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      if (error.status === 409) return fail(response, 409, error.message);
+      if (error.errcode === 2067 || /unique constraint/i.test(error.message)) return fail(response, 409, "That transaction hash is already linked to an order.");
+      throw error;
+    }
+    jsonResponse(response, 200, { order: formatUserOrder(userOrderById(row.id), auth.user.id) });
+    return;
+  }
+  fail(response, 404, "User endpoint not found.");
 }
 
 async function handleApi(request, response, url) {
   const { pathname } = url;
+  if (pathname.startsWith("/api/auth/")) {
+    await handleAuthApi(request, response, url);
+    return;
+  }
   if (request.method === "GET" && pathname === "/api/price") {
     await livePrice(response, url);
+    return;
+  }
+  if (await handleMarketApi(request, response, url)) return;
+  if (pathname.startsWith("/api/user/")) {
+    await handleUserApi(request, response, url);
     return;
   }
   if (request.method === "GET" && pathname === "/api/offers") {
@@ -427,6 +1029,96 @@ async function handleApi(request, response, url) {
     if (!session) return;
     if (pathname === "/api/admin/session" && request.method === "GET") {
       jsonResponse(response, 200, { authenticated: true, csrfToken: session.session.csrf });
+      return;
+    }
+    if (pathname === "/api/admin/user-ads" && request.method === "GET") {
+      const rows = database.prepare(`
+        SELECT a.*, u.display_name, u.email FROM user_ads a
+        JOIN users u ON u.id = a.user_id ORDER BY a.created_at DESC LIMIT 300
+      `).all();
+      const spot = priceCache.data?.prices.INR ?? null;
+      const ads = rows.map((row) => ({
+        id: row.id,
+        ownerId: row.user_id,
+        ownerName: row.display_name,
+        ownerEmail: row.email,
+        side: row.side,
+        network: row.network,
+        marginPct: row.margin_pct,
+        rateInr: spot === null ? null : Math.round(spot * (1 + row.margin_pct / 100) * 100) / 100,
+        minUsdt: formatMicro(row.min_micro),
+        maxUsdt: formatMicro(row.max_micro),
+        availableUsdt: formatMicro(row.available_micro),
+        methods: JSON.parse(row.methods_json),
+        active: Boolean(row.active),
+        createdAt: row.created_at,
+      }));
+      jsonResponse(response, 200, { ads });
+      return;
+    }
+    const userAdMatch = pathname.match(/^\/api\/admin\/user-ads\/(\d+)$/);
+    if (userAdMatch && request.method === "PATCH") {
+      const ad = database.prepare("SELECT id FROM user_ads WHERE id = ?").get(Number(userAdMatch[1]));
+      if (!ad) return fail(response, 404, "User ad not found.");
+      const body = await readJson(request);
+      if (body.active !== false) return fail(response, 400, "Only deactivation is supported from the operator console.");
+      database.prepare("UPDATE user_ads SET active = 0, updated_at = ? WHERE id = ?").run(now(), ad.id);
+      jsonResponse(response, 200, { deactivated: true });
+      return;
+    }
+    if (pathname === "/api/admin/p2p-orders" && request.method === "GET") {
+      const rows = database.prepare(`
+        SELECT o.*, buyer.display_name AS buyer_name, buyer.email AS buyer_email,
+          seller.display_name AS seller_name, seller.email AS seller_email
+        FROM user_orders o
+        JOIN users buyer ON buyer.id = o.buyer_user_id
+        JOIN users seller ON seller.id = o.seller_user_id
+        ORDER BY o.created_at DESC LIMIT 200
+      `).all();
+      const orders = rows.map((row) => ({
+        ...formatUserOrder(row, row.buyer_user_id),
+        buyerEmail: row.buyer_email,
+        sellerEmail: row.seller_email,
+        buyerName: row.buyer_name,
+        sellerName: row.seller_name,
+      }));
+      jsonResponse(response, 200, { orders });
+      return;
+    }
+    const p2pOrderMatch = pathname.match(/^\/api\/admin\/p2p-orders\/([0-9a-f]+)$/i);
+    if (p2pOrderMatch && request.method === "PATCH") {
+      const row = userOrderById(p2pOrderMatch[1]);
+      if (!row) return fail(response, 404, "P2P order not found.");
+      const body = await readJson(request);
+      const nextStatus = String(body.status ?? "");
+      const transitions = {
+        awaiting_fiat: ["cancelled", "disputed"],
+        awaiting_crypto: ["cancelled", "disputed"],
+        fiat_paid: ["disputed", "completed"],
+        crypto_sent: ["disputed", "completed"],
+        disputed: ["completed"],
+        completed: [],
+        cancelled: [],
+      };
+      if (!transitions[row.status]?.includes(nextStatus)) return fail(response, 409, `Cannot change order from ${row.status} to ${nextStatus}.`);
+      database.exec("BEGIN IMMEDIATE");
+      try {
+        const updated = database.prepare("UPDATE user_orders SET status = ?, updated_at = ? WHERE id = ? AND status = ?")
+          .run(nextStatus, now(), row.id, row.status);
+        if (updated.changes !== 1) throw Object.assign(new Error("Order status changed. Refresh and retry."), { status: 409 });
+        if (nextStatus === "cancelled") {
+          database.prepare("UPDATE user_ads SET available_micro = available_micro + ?, updated_at = ? WHERE id = ?")
+            .run(row.amount_micro, now(), row.ad_id);
+        }
+        database.prepare("INSERT INTO audit_log (order_id, action, created_at) VALUES (?, ?, ?)")
+          .run(row.id, `operator:p2p-order:${row.status}->${nextStatus}`, now());
+        database.exec("COMMIT");
+      } catch (error) {
+        database.exec("ROLLBACK");
+        if (error.status === 409) return fail(response, 409, error.message);
+        throw error;
+      }
+      jsonResponse(response, 200, { order: formatUserOrder(userOrderById(row.id), row.buyer_user_id) });
       return;
     }
     if (pathname === "/api/admin/logout" && request.method === "POST") {
@@ -660,6 +1352,7 @@ async function handleRequest(request, response) {
     }
     const routes = {
       "/": "index.html",
+      "/verify": "index.html",
       "/admin": "admin.html",
       "/styles.css": "styles.css",
       "/app.js": "app.js",

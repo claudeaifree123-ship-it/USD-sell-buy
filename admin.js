@@ -1,26 +1,18 @@
-const state = { csrfToken: "", offers: [], orders: [] };
+const state = { csrfToken: "", ads: [], orders: [] };
 const loginPanel = document.querySelector("#login-panel");
 const adminApp = document.querySelector("#admin-app");
 const toast = document.querySelector("#admin-toast");
-const offerForm = document.querySelector("#offer-form");
 let toastTimeout;
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[character]);
 }
 
 function formatInr(value) {
   return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2,
   }).format(value);
 }
 
@@ -47,58 +39,56 @@ function setAuthenticated(value) {
   document.querySelector("#logout-button").hidden = !value;
 }
 
-function getTransitions(status) {
+function transitions(status) {
   return {
-    awaiting_crypto: ["cancelled"],
-    crypto_sent: ["crypto_verified", "disputed"],
-    crypto_verified: ["fiat_paid", "disputed"],
-    fiat_paid: ["completed", "disputed"],
-    disputed: ["crypto_verified", "fiat_paid", "completed"],
+    awaiting_fiat: ["cancelled", "disputed"],
+    awaiting_crypto: ["cancelled", "disputed"],
+    fiat_paid: ["disputed", "completed"],
+    crypto_sent: ["disputed", "completed"],
+    disputed: ["completed"],
     completed: [],
     cancelled: [],
   }[status] ?? [];
 }
 
-function renderOffers() {
-  const body = document.querySelector("#offers-body");
-  if (state.offers.length === 0) {
-    body.innerHTML = '<tr><td class="table-empty" colspan="6">No offers yet. Add a buyer wallet address above.</td></tr>';
+function renderAds() {
+  const body = document.querySelector("#community-ads-body");
+  if (!state.ads.length) {
+    body.innerHTML = '<tr><td class="table-empty" colspan="6">No user ads have been published.</td></tr>';
     return;
   }
-  body.innerHTML = state.offers.map((offer) => `
+  body.innerHTML = state.ads.map((ad) => `
     <tr>
-      <td><strong>${escapeHtml(offer.buyerName)}</strong><small>${escapeHtml(offer.network)}</small></td>
-      <td><small class="mono">${escapeHtml(offer.walletAddress)}</small></td>
-      <td><strong>${formatInr(offer.rateInr)} / USDT</strong><small>${escapeHtml(offer.minUsdt)}–${escapeHtml(offer.maxUsdt)} USDT / order</small></td>
-      <td><strong>${escapeHtml(offer.methods.join(", "))}</strong><small>${escapeHtml(offer.availableUsdt)} USDT remaining</small></td>
-      <td><span class="status-pill">${offer.active ? "Active" : "Inactive"}</span></td>
-      <td><div class="row-action offer-actions"><button type="button" data-edit-offer="${offer.id}">Edit</button>${offer.active ? `<button type="button" data-disable-offer="${offer.id}">Deactivate</button>` : ""}</div></td>
+      <td><strong>${escapeHtml(ad.ownerName)}</strong><small>${escapeHtml(ad.ownerEmail)}</small></td>
+      <td><strong>${ad.side === "buy" ? "Buying USDT" : "Selling USDT"}</strong><small>${escapeHtml(ad.network)}</small></td>
+      <td><strong>${ad.rateInr === null ? "Price unavailable" : `${formatInr(ad.rateInr)} / USDT`}</strong><small>${ad.marginPct >= 0 ? "+" : ""}${Number(ad.marginPct).toFixed(2)}% of spot</small></td>
+      <td><strong>${escapeHtml(ad.minUsdt)}–${escapeHtml(ad.maxUsdt)} USDT</strong><small>${escapeHtml(ad.availableUsdt)} available · ${escapeHtml(ad.methods.join(", "))}</small></td>
+      <td><span class="status-pill">${ad.active ? "Active" : "Inactive"}</span></td>
+      <td>${ad.active ? `<button type="button" class="row-action-button" data-deactivate-ad="${ad.id}">Deactivate</button>` : "<small>Unavailable</small>"}</td>
     </tr>
   `).join("");
 }
 
-function payoutSummary(details) {
-  if (details.type === "UPI") return `<strong>UPI payout</strong><small>${escapeHtml(details.vpa)}</small>`;
-  return `<strong>${escapeHtml(details.accountHolder)}</strong><small>Bank · A/C ${escapeHtml(details.accountNumber)} · IFSC ${escapeHtml(details.ifsc)}</small>`;
-}
-
 function renderOrders() {
-  const body = document.querySelector("#orders-body");
-  if (state.orders.length === 0) {
-    body.innerHTML = '<tr><td class="table-empty" colspan="6">No sell orders have been created.</td></tr>';
+  const body = document.querySelector("#community-orders-body");
+  if (!state.orders.length) {
+    body.innerHTML = '<tr><td class="table-empty" colspan="6">No community orders yet.</td></tr>';
     return;
   }
   body.innerHTML = state.orders.map((order) => {
-    const transitions = getTransitions(order.status);
-    const action = transitions.length
-      ? `<div class="row-action"><select aria-label="Next status for order ${order.id}" data-next-status="${order.id}"><option value="">Choose action…</option>${transitions.map((status) => `<option value="${status}">${status.replaceAll("_", " ")}</option>`).join("")}</select><input aria-label="Operator note for order ${order.id}" data-admin-note="${order.id}" maxlength="500" placeholder="Optional operator note" /><button type="button" data-update-order="${order.id}">Save status</button></div>`
-      : '<small>Terminal state</small>';
+    const options = transitions(order.status);
+    const action = options.length
+      ? `<div class="row-action"><select aria-label="Next status for order ${order.id}" data-next-status="${order.id}"><option value="">Choose action…</option>${options.map((status) => `<option value="${status}">${status.replaceAll("_", " ")}</option>`).join("")}</select><button type="button" data-update-order="${order.id}">Save status</button></div>`
+      : "<small>Terminal state</small>";
+    const payout = order.payoutDetails.type === "UPI"
+      ? order.payoutDetails.vpa
+      : `${order.payoutDetails.accountHolder} · A/C ${order.payoutDetails.accountNumber} · IFSC ${order.payoutDetails.ifsc}`;
     return `
       <tr>
         <td><strong class="mono">${escapeHtml(order.id.slice(0, 12))}…</strong><small>${new Date(order.createdAt).toLocaleString("en-IN")}</small><span class="status-pill" data-status="${escapeHtml(order.status)}">${escapeHtml(order.status.replaceAll("_", " "))}</span></td>
-        <td><strong>${escapeHtml(order.buyerName)}</strong><small>${escapeHtml(order.network)} · <span class="mono">${escapeHtml(order.walletAddress)}</span></small></td>
-        <td>${payoutSummary(order.payoutDetails)}</td>
-        <td><strong>${escapeHtml(order.amountUsdt)} USDT</strong><small class="mono">${escapeHtml(order.txHash || "No transaction hash submitted")}</small></td>
+        <td><strong>${escapeHtml(order.buyerName)} / ${escapeHtml(order.sellerName)}</strong><small>${escapeHtml(order.buyerEmail)} · ${escapeHtml(order.sellerEmail)}</small></td>
+        <td><strong>${escapeHtml(order.method)}</strong><small>${escapeHtml(payout)}</small></td>
+        <td><strong>${escapeHtml(order.amountUsdt)} USDT · ${escapeHtml(order.network)}</strong><small class="mono">${escapeHtml(order.txHash || "No transaction hash")}</small></td>
         <td><strong>${formatInr(order.payoutInr)}</strong><small>Rate ${formatInr(order.rateInr)} / USDT</small></td>
         <td>${action}</td>
       </tr>
@@ -107,94 +97,28 @@ function renderOrders() {
 }
 
 function renderDashboard() {
-  renderOffers();
+  renderAds();
   renderOrders();
-  document.querySelector("#metric-offers").textContent = String(state.offers.filter((offer) => offer.active).length);
+  document.querySelector("#metric-ads").textContent = String(state.ads.filter((ad) => ad.active).length);
   document.querySelector("#metric-open").textContent = String(state.orders.filter((order) => !["completed", "cancelled"].includes(order.status)).length);
   document.querySelector("#metric-total").textContent = String(state.orders.length);
 }
 
 async function refreshDashboard() {
-  const [offers, orders] = await Promise.all([
-    api("/api/admin/offers"),
-    api("/api/admin/orders"),
+  const [ads, orders] = await Promise.all([
+    api("/api/admin/user-ads"),
+    api("/api/admin/p2p-orders"),
   ]);
-  state.offers = offers.offers;
+  state.ads = ads.ads;
   state.orders = orders.orders;
   renderDashboard();
 }
 
-function clearOfferForm() {
-  offerForm.reset();
-  document.querySelector("#offer-id").value = "";
-  document.querySelector("#offer-submit").innerHTML = "Publish buyer offer <span>→</span>";
-  document.querySelector("#cancel-edit").hidden = true;
-}
-
-function populateOfferForm(offer) {
-  document.querySelector("#offer-id").value = String(offer.id);
-  offerForm.elements.buyerName.value = offer.buyerName;
-  offerForm.elements.network.value = offer.network;
-  offerForm.elements.walletAddress.value = offer.walletAddress;
-  offerForm.elements.rateInr.value = offer.rateInr;
-  offerForm.elements.minUsdt.value = offer.minUsdt;
-  offerForm.elements.maxUsdt.value = offer.maxUsdt;
-  offerForm.elements.availableUsdt.value = offer.availableUsdt;
-  offerForm.querySelectorAll('input[name="methods"]').forEach((input) => {
-    input.checked = offer.methods.includes(input.value);
-  });
-  document.querySelector("#offer-submit").innerHTML = "Save offer changes <span>→</span>";
-  document.querySelector("#cancel-edit").hidden = false;
-  offerForm.scrollIntoView({ behavior: "smooth", block: "center" });
-}
-
-async function submitOffer(event) {
-  event.preventDefault();
-  const error = document.querySelector("#offer-error");
-  error.textContent = "";
-  const formData = new FormData(offerForm);
-  const payload = {
-    buyerName: formData.get("buyerName"),
-    network: formData.get("network"),
-    walletAddress: formData.get("walletAddress"),
-    rateInr: Number(formData.get("rateInr")),
-    minUsdt: formData.get("minUsdt"),
-    maxUsdt: formData.get("maxUsdt"),
-    availableUsdt: formData.get("availableUsdt"),
-    methods: formData.getAll("methods"),
-  };
-  const id = formData.get("offerId");
-  const submit = document.querySelector("#offer-submit");
-  submit.disabled = true;
+async function deactivateAd(id) {
   try {
-    const result = await api(id ? `/api/admin/offers/${id}` : "/api/admin/offers", {
-      method: id ? "PATCH" : "POST",
-      body: JSON.stringify(payload),
-    });
-    if (id) {
-      const index = state.offers.findIndex((offer) => offer.id === Number(id));
-      if (index >= 0) state.offers[index] = result.offer;
-    } else {
-      state.offers.unshift(result.offer);
-    }
-    clearOfferForm();
-    renderDashboard();
-    showToast(id ? "Buyer offer updated." : "Buyer offer published.");
-  } catch (requestError) {
-    error.textContent = requestError.message;
-  } finally {
-    submit.disabled = false;
-  }
-}
-
-async function deactivateOffer(id) {
-  try {
-    await api(`/api/admin/offers/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ active: false }),
-    });
+    await api(`/api/admin/user-ads/${id}`, { method: "PATCH", body: JSON.stringify({ active: false }) });
     await refreshDashboard();
-    showToast("Offer deactivated.");
+    showToast("Community ad deactivated.");
   } catch (error) {
     showToast(error.message);
   }
@@ -203,14 +127,10 @@ async function deactivateOffer(id) {
 async function updateOrder(id) {
   const status = document.querySelector(`[data-next-status="${CSS.escape(id)}"]`).value;
   if (!status) return showToast("Choose a new order status first.");
-  const adminNote = document.querySelector(`[data-admin-note="${CSS.escape(id)}"]`).value;
   try {
-    await api(`/api/admin/orders/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status, adminNote }),
-    });
+    await api(`/api/admin/p2p-orders/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
     await refreshDashboard();
-    showToast("Order status updated and recorded.");
+    showToast("User-reported order status updated.");
   } catch (error) {
     showToast(error.message);
   }
@@ -248,16 +168,11 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
   }
 });
 
-offerForm.addEventListener("submit", submitOffer);
-document.querySelector("#cancel-edit").addEventListener("click", clearOfferForm);
-document.querySelector("#refresh-button").addEventListener("click", () => refreshDashboard().catch((error) => showToast(error.message)));
-document.querySelector("#offers-body").addEventListener("click", (event) => {
-  const edit = event.target.closest("[data-edit-offer]");
-  const disable = event.target.closest("[data-disable-offer]");
-  if (edit) populateOfferForm(state.offers.find((offer) => offer.id === Number(edit.dataset.editOffer)));
-  if (disable) deactivateOffer(disable.dataset.disableOffer);
+document.querySelector("#community-ads-body").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-deactivate-ad]");
+  if (button) deactivateAd(button.dataset.deactivateAd);
 });
-document.querySelector("#orders-body").addEventListener("click", (event) => {
+document.querySelector("#community-orders-body").addEventListener("click", (event) => {
   const button = event.target.closest("[data-update-order]");
   if (button) updateOrder(button.dataset.updateOrder);
 });
@@ -269,3 +184,7 @@ api("/api/admin/session")
     await refreshDashboard();
   })
   .catch(() => setAuthenticated(false));
+
+setInterval(() => {
+  if (!adminApp.hidden) refreshDashboard().catch((error) => showToast(error.message));
+}, 20_000);
