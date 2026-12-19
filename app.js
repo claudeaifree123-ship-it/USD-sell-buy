@@ -13,6 +13,75 @@ const state = {
   refreshTimer: null,
 };
 
+const copy = {
+  buy: "USDT ይግዙ",
+  sell: "USDT ይሽጡ",
+  chooseAd: "ማስታወቂያ ይምረጡ",
+  seller: "ሻጭ",
+  buyer: "ገዢ",
+  noAds: "ማስታወቂያ አልተገኘም",
+  signIn: "ግባ",
+  signOut: "ውጣ",
+  createAccount: "መለያ ፍጠር",
+  postAd: "＋ ማስታወቂያ ያስገቡ",
+};
+
+const orderStatuses = {
+  awaiting_fiat: "የብር ክፍያ በመጠባበቅ ላይ",
+  awaiting_crypto: "የUSDT ዝውውር በመጠባበቅ ላይ",
+  fiat_paid: "ብር ተከፍሏል",
+  crypto_sent: "USDT ተልኳል",
+  crypto_verified: "USDT ተረጋግጧል",
+  completed: "ተጠናቋል",
+  cancelled: "ተሰርዟል",
+  disputed: "ችግር ተመዝግቧል",
+};
+
+const translatedErrors = new Map([
+  ["Email or password is incorrect.", "የኢሜይል አድራሻው ወይም የይለፍ ቃሉ ትክክል አይደለም።"],
+  ["Verify your email address before signing in.", "ከመግባትዎ በፊት ኢሜይልዎን ያረጋግጡ።"],
+  ["Sign in to continue.", "ለመቀጠል ይግቡ።"],
+  ["Sign in to create a P2P order.", "የP2P ትዕዛዝ ለመፍጠር ይግቡ።"],
+  ["Please confirm you understand direct-transfer risks.", "የቀጥታ ዝውውር አደጋውን መረዳትዎን ያረጋግጡ።"],
+  ["The passwords do not match.", "የይለፍ ቃሎቹ አይዛመዱም።"],
+  ["Choose an ad first.", "መጀመሪያ ማስታወቂያ ይምረጡ።"],
+  ["Your ad is paused.", "ማስታወቂያዎ ታግዷል።"],
+  ["Order updated.", "ትዕዛዙ ተዘምኗል።"],
+  ["You have signed out.", "ከመለያዎ ወጥተዋል።"],
+  ["Price unavailable", "ዋጋው አልተገኘም"],
+  ["This ad is no longer available.", "ይህ ማስታወቂያ ከእንግዲህ አይገኝም።"],
+  ["You cannot create an order from your own ad.", "ከራስዎ ማስታወቂያ ትዕዛዝ መፍጠር አይችሉም።"],
+  ["This ad does not match your selected trade direction.", "ይህ ማስታወቂያ ከመረጡት የግብይት አቅጣጫ ጋር አይዛመድም።"],
+  ["Choose a payment method accepted by this ad.", "በዚህ ማስታወቂያ የሚቀበለውን የክፍያ ዘዴ ይምረጡ።"],
+  ["That transaction hash is already linked to an order.", "ይህ የግብይት ሃሽ ከሌላ ትዕዛዝ ጋር ተያይዟል።"],
+  ["Enter a valid 64-character transaction hash.", "ትክክለኛ 64 ቁምፊ ያለው የግብይት ሃሽ ያስገቡ።"],
+  ["Enter a valid email address.", "ትክክለኛ የኢሜይል አድራሻ ያስገቡ።"],
+  ["Display name must be 2–32 characters.", "የሚታየው ስም ከ2 እስከ 32 ቁምፊ መሆን አለበት።"],
+  ["Password must be 12–128 characters.", "የይለፍ ቃሉ ከ12 እስከ 128 ቁምፊ መሆን አለበት።"],
+  ["Enter a valid email and password.", "ትክክለኛ ኢሜይል አድራሻና የይለፍ ቃል ያስገቡ።"],
+  ["Your Supabase session expired. Sign in again.", "የመግቢያ ጊዜዎ አልቋል። እንደገና ይግቡ።"],
+]);
+
+function translateError(message) {
+  if (translatedErrors.has(message)) return translatedErrors.get(message);
+  if (message.startsWith("Request failed")) return "ጥያቄው አልተሳካም። እባክዎ እንደገና ይሞክሩ።";
+  if (message.startsWith("Supabase authentication is not configured")) return "የመለያ አገልግሎቱ ገና አልተዘጋጀም። እባክዎ አስተዳዳሪውን ያነጋግሩ።";
+  if (message.startsWith("Supabase request failed")) return "የመለያ አገልግሎቱን ማግኘት አልተቻለም። ቆይተው እንደገና ይሞክሩ።";
+  if (message.startsWith("Too many ")) return "ብዙ ጊዜ ሞክረዋል። እባክዎ ቆይተው እንደገና ይሞክሩ።";
+  if (message.startsWith("Amount is outside")) return "የUSDT መጠኑ ከማስታወቂያው ገደብ ወይም ከቀሪ መጠኑ ውጭ ነው።";
+  if (message.startsWith("Enter a valid TRC20") || message.startsWith("Enter a valid ERC20") || message.startsWith("Enter a valid BEP20")) {
+    return "USDT የሚቀበሉበትን ትክክለኛ አድራሻ ያስገቡ።";
+  }
+  if (message.startsWith("Wallet address does not match")) return "የwallet አድራሻው ከተመረጠው ኔትወርክ ጋር አይዛመድም።";
+  if (message.startsWith("This action is not allowed")) return "ይህ እርምጃ በአሁኑ የትዕዛዝ ሁኔታ አይፈቀድም።";
+  if (message.startsWith("Cannot ")) return "ይህ እርምጃ በአሁኑ የትዕዛዝ ሁኔታ አይቻልም።";
+  return message;
+}
+
+function statusLabel(status) {
+  return orderStatuses[status] ?? status.replaceAll("_", " ");
+}
+
 const $ = (selector) => document.querySelector(selector);
 const elements = {
   list: $("#offer-list"),
@@ -63,9 +132,9 @@ function setIntent(intent) {
     button.classList.toggle("mode-selected", active);
     button.setAttribute("aria-pressed", String(active));
   });
-  $("#quote-title").textContent = intent === "buy" ? "Buy USDT" : "Sell USDT";
-  $(".quote-panel .input-label[for='trade-amount']").textContent = intent === "buy" ? "You receive" : "You sell";
-  $("#trade-button").textContent = intent === "buy" ? "Choose an ad →" : "Choose an ad →";
+  $("#quote-title").textContent = intent === "buy" ? copy.buy : copy.sell;
+  $(".quote-panel .input-label[for='trade-amount']").textContent = intent === "buy" ? "የሚቀበሉት" : "የሚሸጡት";
+  $("#trade-button").innerHTML = `${copy.chooseAd} <span>←</span>`;
   renderAds();
   updateQuote();
   loadMarket();
@@ -85,29 +154,29 @@ function renderAds() {
   const ads = filteredAds();
   if (!ads.length) {
     const reason = state.ads.length
-      ? "Try another filter."
+      ? "ሌላ ማጣሪያ ይምረጡ።"
       : state.spotInr === null
-        ? "Offers need the live CoinGecko price to calculate. The feed is currently unavailable."
-        : "No matching community ads yet. Sign in and publish the first one.";
-    elements.list.innerHTML = `<div class="empty-state"><strong>No ${state.intent} ads available</strong>${escapeHtml(reason)}</div>`;
+        ? "ማስታወቂያዎችን ለማስላት የቀጥታ CoinGecko ዋጋ ያስፈልጋል። አሁን የዋጋ መረጃው የለም።"
+        : "ተስማሚ ማስታወቂያ የለም። ይግቡና የመጀመሪያውን ያስገቡ።";
+    elements.list.innerHTML = `<div class="empty-state"><strong>${copy.noAds}</strong>${escapeHtml(reason)}</div>`;
     return;
   }
   elements.list.innerHTML = ads.map((ad) => {
     const selected = state.selectedAd?.id === ad.id;
-    const makerRole = state.intent === "buy" ? "Seller" : "Buyer";
+    const makerRole = state.intent === "buy" ? copy.seller : copy.buyer;
     return `
       <article class="offer-card${selected ? " selected" : ""}">
         <div class="buyer-cell">
           <span class="buyer-avatar">${escapeHtml(ad.displayName.slice(0, 2).toUpperCase())}</span>
           <div class="buyer-info">
-            <div class="buyer-name">${escapeHtml(ad.displayName)} <span class="verified" aria-label="Email verified">✓</span></div>
-            <div class="buyer-stats">${makerRole} ad <span>·</span> ${escapeHtml(ad.network)}</div>
-            <div class="payment-tags">${ad.methods.map((method) => `<span class="payment-tag">${escapeHtml(method)}</span>`).join("")}</div>
+            <div class="buyer-name">${escapeHtml(ad.displayName)} <span class="verified" aria-label="ኢሜይል ተረጋግጧል">✓</span></div>
+            <div class="buyer-stats">${makerRole} · ${escapeHtml(ad.network)}</div>
+            <div class="payment-tags">${ad.methods.map((method) => `<span class="payment-tag">${method === "Bank Transfer" ? "የባንክ ዝውውር" : escapeHtml(method)}</span>`).join("")}</div>
           </div>
         </div>
-        <div class="price-cell"><strong>${formatInr(ad.rateInr)}</strong><span>Limit ${formatInr(Number(ad.minUsdt) * ad.rateInr)} – ${formatInr(Number(ad.maxUsdt) * ad.rateInr)}</span></div>
+        <div class="price-cell"><strong>${formatInr(ad.rateInr)}</strong><span>ገደብ ${formatInr(Number(ad.minUsdt) * ad.rateInr)} – ${formatInr(Number(ad.maxUsdt) * ad.rateInr)}</span></div>
         <div class="available-cell"><strong>${escapeHtml(ad.availableUsdt)} USDT</strong><span>${escapeHtml(ad.network)} · ${ad.marginPct >= 0 ? "+" : ""}${Number(ad.marginPct).toFixed(2)}%</span></div>
-        <button type="button" class="sell-offer-button" data-ad-id="${ad.id}">${state.intent === "buy" ? "Buy" : "Sell"}</button>
+        <button type="button" class="sell-offer-button" data-ad-id="${ad.id}">${state.intent === "buy" ? "ግዛ" : "ሽጥ"}</button>
       </article>
     `;
   }).join("");
@@ -117,10 +186,10 @@ function updateQuote() {
   const ad = state.selectedAd;
   const amount = Number(elements.amount.value);
   $("#payout").textContent = ad && Number.isFinite(amount) && amount > 0 ? formatInr(amount * ad.rateInr) : "₹ —";
-  $("#rate-label").textContent = ad ? `1 USDT ≈ ${formatInr(ad.rateInr)}` : "Choose an ad";
+  $("#rate-label").textContent = ad ? `1 USDT ≈ ${formatInr(ad.rateInr)}` : copy.chooseAd;
   $("#amount-hint").textContent = ad
-    ? `${ad.minUsdt}–${ad.maxUsdt} USDT · ${ad.availableUsdt} available`
-    : "Choose an ad to see its limits";
+    ? `${ad.minUsdt}–${ad.maxUsdt} USDT · ${ad.availableUsdt} ይገኛል`
+    : "ገደቡን ለማየት ማስታወቂያ ይምረጡ";
   $("#trade-button").disabled = !ad;
 }
 
@@ -152,13 +221,13 @@ async function loadPrice() {
     $("#hero-rate").textContent = formatted;
     $("#price-source").textContent = result.source;
     $("#price-updated").textContent = new Date(result.fetchedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
-    status.querySelector(".price-status-text").textContent = result.stale ? "Cached price · refresh failed" : "Live public price";
+    status.querySelector(".price-status-text").textContent = result.stale ? "የተቀመጠ ዋጋ · ማደስ አልተሳካም" : "የቀጥታ የገበያ ዋጋ";
     status.classList.toggle("price-stale", result.stale);
   } catch (error) {
-    $("#market-price").textContent = "Unavailable";
-    $("#hero-rate").textContent = "Unavailable";
-    $("#price-updated").textContent = "No API response";
-    status.querySelector(".price-status-text").textContent = "Price unavailable";
+    $("#market-price").textContent = "አልተገኘም";
+    $("#hero-rate").textContent = "አልተገኘም";
+    $("#price-updated").textContent = "የAPI ምላሽ የለም";
+    status.querySelector(".price-status-text").textContent = "ዋጋው አልተገኘም";
     status.classList.add("price-stale");
   }
 }
@@ -169,14 +238,14 @@ function setAuthMode(mode) {
   const isReset = mode === "reset";
   const isRecover = mode === "recover";
   elements.authDialog.dataset.mode = mode;
-  $("#auth-title").textContent = isRegister ? "Create account." : isReset ? "Choose a new password." : isRecover ? "Reset your password." : "Welcome back.";
+  $("#auth-title").textContent = isRegister ? "መለያ ይፍጠሩ" : isReset ? "አዲስ የይለፍ ቃል ይምረጡ" : isRecover ? "የይለፍ ቃልዎን ያድሱ" : "እንኳን ደህና መጡ";
   $("#auth-copy").textContent = isRegister
-    ? "Join the community and start trading P2P on your terms."
+    ? "ከማህበረሰቡ ጋር ይቀላቀሉና P2P ግብይት ይጀምሩ።"
     : isReset
-      ? "Choose a strong password you have not used before."
+      ? "ከዚህ በፊት ያልተጠቀሙበትን ጠንካራ የይለፍ ቃል ይምረጡ።"
       : isRecover
-        ? "Enter your email and we’ll send a secure reset link."
-        : "Sign in to manage your ads and P2P orders.";
+        ? "ኢሜይልዎን ያስገቡ፤ የማደሻ አገናኝ እንልክልዎታለን።"
+        : "ማስታወቂያዎችዎንና የP2P ትዕዛዞችዎን ለማስተዳደር ይግቡ።";
   $("#display-name-wrap").hidden = !isRegister;
   $("#auth-display-name").required = isRegister;
   $("#auth-email-wrap").hidden = isReset;
@@ -187,13 +256,13 @@ function setAuthMode(mode) {
   $("#auth-confirm-wrap").hidden = !isRegister;
   $("#auth-confirm-password").required = isRegister;
   $("#auth-forgot-button").hidden = isRegister || isReset || isRecover;
-  $("#auth-submit").innerHTML = `${isRegister ? "Create account" : isReset ? "Update password" : isRecover ? "Send reset link" : "Sign in"} <span>→</span>`;
-  $("#auth-visual-kicker").textContent = isRegister ? "ALREADY WITH US?" : "NEW TO ORBIT P2P?";
-  $("#auth-visual-title").textContent = isRegister ? "Welcome back!" : "Hello, trader!";
+  $("#auth-submit").innerHTML = `${isRegister ? "መለያ ፍጠር" : isReset ? "የይለፍ ቃሉን አድስ" : isRecover ? "የማደሻ አገናኝ ላክ" : "ግባ"} <span>←</span>`;
+  $("#auth-visual-kicker").textContent = isRegister ? "ቀድሞውኑ ተጠቃሚ ነዎት?" : "አዲስ ተጠቃሚ ነዎት?";
+  $("#auth-visual-title").textContent = isRegister ? "እንኳን ተመለሱ!" : "ሰላም ነጋዴ!";
   $("#auth-visual-copy").textContent = isRegister
-    ? "Sign in to manage your ads and keep your P2P trades in one place."
-    : "Create your account to post offers and explore the community market.";
-  $("#auth-mode-button").textContent = isRegister ? "Sign in" : "Create account";
+    ? "ማስታወቂያዎችዎንና የP2P ግብይቶችዎን ለማስተዳደር ይግቡ።"
+    : "ማስታወቂያ ለማስገባትና ገበያውን ለመጠቀም መለያ ይፍጠሩ።";
+  $("#auth-mode-button").textContent = isRegister ? copy.signIn : copy.createAccount;
   $("#auth-error").textContent = "";
 }
 
@@ -205,8 +274,8 @@ function showAuth(mode = "login") {
 function setUser(user, csrfToken = "") {
   state.user = user;
   state.csrfToken = csrfToken;
-  $("#auth-button").textContent = user ? `Sign out · ${user.displayName}` : "Sign in";
-  $("#post-ad-button").textContent = "＋ Post an ad";
+  $("#auth-button").textContent = user ? `${copy.signOut} · ${user.displayName}` : copy.signIn;
+  $("#post-ad-button").textContent = copy.postAd;
   $("#workspace").hidden = !user;
   $("#workspace-link").hidden = !user;
   if (user) loadWorkspace();
@@ -221,25 +290,25 @@ async function loadWorkspace() {
     renderWorkspace();
   } catch (error) {
     if (error.message.includes("Sign in")) setUser(null);
-    else showToast(error.message);
+    else showToast(translateError(error.message));
   }
 }
 
 function renderWorkspace() {
-  $("#my-ad-count").textContent = `${state.myAds.length} ads`;
-  $("#my-order-count").textContent = `${state.orders.length} orders`;
+  $("#my-ad-count").textContent = `${state.myAds.length} ማስታወቂያ`;
+  $("#my-order-count").textContent = `${state.orders.length} ትዕዛዝ`;
   $("#my-ads").innerHTML = state.myAds.length ? state.myAds.map((ad) => `
     <article class="workspace-item">
-      <div><strong>${ad.side === "buy" ? "Buy" : "Sell"} USDT · ${escapeHtml(ad.network)}</strong><small>${escapeHtml(ad.availableUsdt)} available · ${ad.rateInr === null ? "Price unavailable" : formatInr(ad.rateInr)} · ${ad.active ? "Published" : "Paused"}</small></div>
-      <div class="workspace-actions"><button type="button" data-edit-ad="${ad.id}">Edit</button>${ad.active ? `<button type="button" data-deactivate-ad="${ad.id}">Pause</button>` : ""}</div>
+      <div><strong>${ad.side === "buy" ? copy.buy : copy.sell} · ${escapeHtml(ad.network)}</strong><small>${escapeHtml(ad.availableUsdt)} USDT ይገኛል · ${ad.rateInr === null ? "ዋጋው አልተገኘም" : formatInr(ad.rateInr)} · ${ad.active ? "የታተመ" : "የታገደ"}</small></div>
+      <div class="workspace-actions"><button type="button" data-edit-ad="${ad.id}">አርትዕ</button>${ad.active ? `<button type="button" data-deactivate-ad="${ad.id}">አቁም</button>` : ""}</div>
     </article>
-  `).join("") : '<p class="workspace-empty">No ads yet. Post an ad to appear in the marketplace.</p>';
+  `).join("") : '<p class="workspace-empty">ማስታወቂያ የለም። በገበያው ለመታየት ማስታወቂያ ያስገቡ።</p>';
   $("#my-orders").innerHTML = state.orders.length ? state.orders.map((order) => `
     <button type="button" class="workspace-item order-link" data-open-order="${order.id}">
-      <span><strong>${order.intent === "buy" ? "Buy" : "Sell"} ${escapeHtml(order.amountUsdt)} USDT · ${escapeHtml(order.counterpartyName)}</strong><small>${formatInr(order.payoutInr)} · ${escapeHtml(order.network)}</small></span>
-      <span class="status-pill" data-status="${escapeHtml(order.status)}">${escapeHtml(order.status.replaceAll("_", " "))}</span>
+      <span><strong>${order.intent === "buy" ? copy.buy : copy.sell} ${escapeHtml(order.amountUsdt)} USDT · ${escapeHtml(order.counterpartyName)}</strong><small>${formatInr(order.payoutInr)} · ${escapeHtml(order.network)}</small></span>
+      <span class="status-pill" data-status="${escapeHtml(order.status)}">${escapeHtml(statusLabel(order.status))}</span>
     </button>
-  `).join("") : '<p class="workspace-empty">Your P2P orders will appear here.</p>';
+  `).join("") : '<p class="workspace-empty">የP2P ትዕዛዞችዎ እዚህ ይታያሉ።</p>';
 }
 
 function updateAdSideFields() {
@@ -273,8 +342,8 @@ function openAdDialog(ad = null) {
     form.elements.bankAccount.value = details["Bank Transfer"]?.accountNumber ?? "";
     form.elements.bankIfsc.value = details["Bank Transfer"]?.ifsc ?? "";
   }
-  $("#ad-dialog h2").textContent = ad ? "Edit your ad." : "Post an ad.";
-  $("#ad-submit").innerHTML = `${ad ? "Save changes" : "Publish ad"} <span>→</span>`;
+  $("#ad-dialog h2").textContent = ad ? "ማስታወቂያውን ያርትዑ" : "ማስታወቂያ ያስገቡ";
+  $("#ad-submit").innerHTML = `${ad ? "ለውጦቹን አስቀምጥ" : "ማስታወቂያውን አትም"} <span>←</span>`;
   updateAdSideFields();
   elements.adDialog.showModal();
 }
@@ -311,7 +380,7 @@ function startTrade(ad) {
   updateQuote();
   renderAds();
   if (!state.user) {
-    showToast("Sign in to create a P2P order.");
+    showToast("የP2P ትዕዛዝ ለመፍጠር ይግቡ።");
     showAuth("login");
     return;
   }
@@ -320,15 +389,15 @@ function startTrade(ad) {
   form.reset();
   $("#order-create-panel").hidden = false;
   $("#order-progress").hidden = true;
-  $("#order-title").textContent = `${state.intent === "buy" ? "Buy" : "Sell"} USDT.`;
-  const detailsLabel = state.intent === "buy" ? "Seller payout method" : "Buyer receive wallet";
+  $("#order-title").textContent = `${state.intent === "buy" ? copy.buy : copy.sell}.`;
+  const detailsLabel = state.intent === "buy" ? "የሻጭ የክፍያ ዘዴ" : "የገዢ መቀበያ wallet";
   $("#order-ad-summary").innerHTML = `
-    <div><span>Counterparty</span><strong>${escapeHtml(ad.displayName)}</strong></div>
-    <div><span>Rate</span><strong>${formatInr(ad.rateInr)} / USDT</strong></div>
-    <div><span>Network</span><strong>${escapeHtml(ad.network)}</strong></div>
-    <div><span>${detailsLabel}</span><strong>${state.intent === "buy" ? "Shown after order" : "Shown after order"}</strong></div>
+    <div><span>ግብይት አጋር</span><strong>${escapeHtml(ad.displayName)}</strong></div>
+    <div><span>ዋጋ</span><strong>${formatInr(ad.rateInr)} / USDT</strong></div>
+    <div><span>ኔትወርክ</span><strong>${escapeHtml(ad.network)}</strong></div>
+    <div><span>${detailsLabel}</span><strong>ትዕዛዙ ከተፈጠረ በኋላ ይታያል</strong></div>
   `;
-  $("#order-method").innerHTML = ad.methods.map((method) => `<option value="${escapeHtml(method)}">${escapeHtml(method)}</option>`).join("");
+  $("#order-method").innerHTML = ad.methods.map((method) => `<option value="${escapeHtml(method)}">${method === "Bank Transfer" ? "የባንክ ዝውውር" : escapeHtml(method)}</option>`).join("");
   $("#order-wallet-field").hidden = state.intent !== "buy";
   $("#order-payout-fields").hidden = state.intent !== "sell";
   form.elements.walletAddress.required = state.intent === "buy";
@@ -351,15 +420,15 @@ function updateOrderPaymentFields() {
 function orderActionButtons(order) {
   const buttons = [];
   const actorBuyer = order.isBuyer;
-  if (order.intent === "buy" && actorBuyer && order.status === "awaiting_fiat") buttons.push(["fiat_paid", "I sent the INR payment"]);
-  if (order.intent === "sell" && !actorBuyer && order.status === "awaiting_crypto") buttons.push(["crypto_sent", "I sent the USDT"]);
-  if (order.intent === "buy" && !actorBuyer && order.status === "fiat_paid") buttons.push(["crypto_sent", "I sent the USDT"]);
-  if (order.intent === "sell" && actorBuyer && order.status === "crypto_sent") buttons.push(["fiat_paid", "I sent the INR payment"]);
-  if (order.intent === "buy" && actorBuyer && order.status === "crypto_sent") buttons.push(["complete", "Confirm USDT received"]);
-  if (order.intent === "sell" && !actorBuyer && order.status === "fiat_paid") buttons.push(["complete", "Confirm INR received"]);
+  if (order.intent === "buy" && actorBuyer && order.status === "awaiting_fiat") buttons.push(["fiat_paid", "የINR ክፍያውን ልኬያለሁ"]);
+  if (order.intent === "sell" && !actorBuyer && order.status === "awaiting_crypto") buttons.push(["crypto_sent", "USDT ልኬያለሁ"]);
+  if (order.intent === "buy" && !actorBuyer && order.status === "fiat_paid") buttons.push(["crypto_sent", "USDT ልኬያለሁ"]);
+  if (order.intent === "sell" && actorBuyer && order.status === "crypto_sent") buttons.push(["fiat_paid", "የINR ክፍያውን ልኬያለሁ"]);
+  if (order.intent === "buy" && actorBuyer && order.status === "crypto_sent") buttons.push(["complete", "USDT ደርሶኛል ብዬ አረጋግጣለሁ"]);
+  if (order.intent === "sell" && !actorBuyer && order.status === "fiat_paid") buttons.push(["complete", "INR ደርሶኛል ብዬ አረጋግጣለሁ"]);
   if (((order.intent === "buy" && actorBuyer && order.status === "awaiting_fiat") ||
-    (order.intent === "sell" && !actorBuyer && order.status === "awaiting_crypto"))) buttons.push(["cancel", "Cancel order"]);
-  if (!["completed", "cancelled", "disputed"].includes(order.status)) buttons.push(["dispute", "Report a problem"]);
+    (order.intent === "sell" && !actorBuyer && order.status === "awaiting_crypto"))) buttons.push(["cancel", "ትዕዛዙን ሰርዝ"]);
+  if (!["completed", "cancelled", "disputed"].includes(order.status)) buttons.push(["dispute", "ችግር ሪፖርት አድርግ"]);
   return buttons;
 }
 
@@ -372,38 +441,38 @@ function showOrder(order) {
   else payoutDisplay = `${payout.accountHolder} · A/C ${payout.accountNumber} · IFSC ${payout.ifsc}`;
   $("#order-create-panel").hidden = true;
   $("#order-progress").hidden = false;
-  $("#order-title").textContent = `Order ${order.id.slice(0, 8)}.`;
+  $("#order-title").textContent = `ትዕዛዝ ${order.id.slice(0, 8)}።`;
   $("#order-details").innerHTML = `
-    <div><span>Counterparty</span><strong>${escapeHtml(order.counterpartyName)}</strong></div>
-    <div><span>Trade</span><strong>${order.intent === "buy" ? "Buy" : "Sell"} ${escapeHtml(order.amountUsdt)} USDT</strong></div>
-    <div><span>INR estimate</span><strong>${formatInr(order.payoutInr)}</strong></div>
-    <div><span>Payment method</span><strong>${escapeHtml(order.method)}</strong></div>
-    <div><span>USDT network</span><strong>${escapeHtml(order.network)}</strong></div>
-    <div><span>USDT recipient</span><strong class="wallet-address">${escapeHtml(order.walletAddress)}</strong></div>
-    <div><span>Seller payout details</span><strong>${escapeHtml(payoutDisplay)}</strong></div>
-    <div><span>Status</span><strong class="status-pill" data-status="${escapeHtml(order.status)}">${escapeHtml(order.status.replaceAll("_", " "))}</strong></div>
-    ${order.txHash ? `<div><span>Transaction hash</span><strong class="wallet-address">${escapeHtml(order.txHash)}</strong></div>` : ""}
+    <div><span>ግብይት አጋር</span><strong>${escapeHtml(order.counterpartyName)}</strong></div>
+    <div><span>ግብይት</span><strong>${order.intent === "buy" ? copy.buy : copy.sell} ${escapeHtml(order.amountUsdt)} USDT</strong></div>
+    <div><span>ግምታዊ INR</span><strong>${formatInr(order.payoutInr)}</strong></div>
+    <div><span>የክፍያ ዘዴ</span><strong>${order.method === "Bank Transfer" ? "የባንክ ዝውውር" : escapeHtml(order.method)}</strong></div>
+    <div><span>የUSDT ኔትወርክ</span><strong>${escapeHtml(order.network)}</strong></div>
+    <div><span>USDT የሚላክለት</span><strong class="wallet-address">${escapeHtml(order.walletAddress)}</strong></div>
+    <div><span>የሻጭ የክፍያ ዝርዝር</span><strong>${escapeHtml(payoutDisplay)}</strong></div>
+    <div><span>ሁኔታ</span><strong class="status-pill" data-status="${escapeHtml(order.status)}">${escapeHtml(statusLabel(order.status))}</strong></div>
+    ${order.txHash ? `<div><span>የግብይት ሃሽ</span><strong class="wallet-address">${escapeHtml(order.txHash)}</strong></div>` : ""}
   `;
   const actionContainer = $("#order-actions");
   const actions = orderActionButtons(order);
   actionContainer.innerHTML = actions.map(([action, label]) => {
     if (action === "crypto_sent") return `
       <form class="tx-form order-action-form" data-action="crypto_sent">
-        <label class="input-label">USDT transaction hash<input class="form-control" name="txHash" minlength="64" maxlength="66" pattern="(0x)?[a-fA-F0-9]{64}" required placeholder="Paste the on-chain hash" /></label>
+        <label class="input-label">የUSDT ግብይት ሃሽ<input class="form-control" name="txHash" minlength="64" maxlength="66" pattern="(0x)?[a-fA-F0-9]{64}" required placeholder="የብሎክቼይን ሃሽ ያስገቡ" /></label>
         <button class="primary-button" type="submit">${label} <span>→</span></button>
       </form>`;
     return `<button type="button" class="${action === "dispute" || action === "cancel" ? "secondary-button" : "primary-button"}" data-order-action="${action}">${label}${action === "dispute" ? "" : " →"}</button>`;
   }).join("");
-  if (!actions.length) actionContainer.innerHTML = '<p class="dialog-copy">No action is available for your role at this stage. Refresh your workspace to see status updates.</p>';
+  if (!actions.length) actionContainer.innerHTML = '<p class="dialog-copy">በዚህ ደረጃ ለእርስዎ የሚገኝ እርምጃ የለም። ሁኔታውን ለማየት ገጹን ያድሱ።</p>';
   $("#order-copy").textContent = isBuyer
-    ? "Verify the seller’s payout details before payment. Only confirm receipt after checking your wallet."
-    : "Verify the recipient wallet and network before sending. Only confirm fiat after checking your bank directly.";
+    ? "ከመክፈልዎ በፊት የሻጩን የክፍያ መረጃ ያረጋግጡ። በwallet ላይ ከተቀበሉ ብቻ ያረጋግጡ።"
+    : "ከመላክዎ በፊት የተቀባዩን wallet እና ኔትወርክ ያረጋግጡ። በባንክዎ ላይ ከደረሰ ብቻ የINR ክፍያን ያረጋግጡ።";
   elements.orderDialog.showModal();
 }
 
 async function createOrder(event) {
   event.preventDefault();
-  if (!$("#order-risk-check").checked) return showToast("Please confirm you understand direct-transfer risks.");
+  if (!$("#order-risk-check").checked) return showToast("የቀጥታ ዝውውር አደጋውን መረዳትዎን ያረጋግጡ።");
   const form = $("#order-form");
   const data = new FormData(form);
   const body = {
@@ -426,9 +495,9 @@ async function createOrder(event) {
     const result = await api("/api/user/orders", { method: "POST", body: JSON.stringify(body) });
     showOrder(result.order);
     await Promise.all([loadMarket(), loadWorkspace()]);
-    showToast("Order created. Review the direct-transfer details carefully.");
+    showToast("ትዕዛዙ ተፈጥሯል። የቀጥታ ዝውውሩን ዝርዝር በጥንቃቄ ይመልከቱ።");
   } catch (error) {
-    $("#order-error").textContent = error.message;
+    $("#order-error").textContent = translateError(error.message);
   } finally {
     $("#order-submit").disabled = false;
   }
@@ -444,9 +513,9 @@ async function performOrderAction(action, txHash = undefined) {
     });
     showOrder(result.order);
     await loadWorkspace();
-    showToast("Order updated.");
+    showToast("ትዕዛዙ ተዘምኗል።");
   } catch (error) {
-    showToast(error.message);
+    showToast(translateError(error.message));
   }
 }
 
@@ -455,7 +524,7 @@ async function openSavedOrder(id) {
     const result = await api(`/api/user/orders/${id}`);
     showOrder(result.order);
   } catch (error) {
-    showToast(error.message);
+    showToast(translateError(error.message));
   }
 }
 
@@ -471,9 +540,9 @@ $("#auth-button").addEventListener("click", async () => {
     state.myAds = [];
     state.orders = [];
     renderWorkspace();
-    showToast("You have signed out.");
+    showToast("ከመለያዎ ወጥተዋል።");
   } catch (error) {
-    showToast(error.message);
+    showToast(translateError(error.message));
   }
 });
 
@@ -482,7 +551,7 @@ $("#auth-forgot-button").addEventListener("click", () => setAuthMode("recover"))
 $("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (state.authMode === "register" && $("#auth-password").value !== $("#auth-confirm-password").value) {
-    $("#auth-error").textContent = "The passwords do not match.";
+    $("#auth-error").textContent = "የይለፍ ቃሎቹ አይዛመዱም።";
     return;
   }
   const body = {
@@ -499,27 +568,27 @@ $("#auth-form").addEventListener("submit", async (event) => {
     if (register) {
       const result = await api("/api/auth/register", { method: "POST", body: JSON.stringify(body) });
       elements.authDialog.close();
-      showToast(result.message);
+      showToast("መለያዎን ለማረጋገጥ የኢሜይል አገናኙን ይክፈቱ።");
     } else if (recover) {
       const result = await api("/api/auth/recover", {
         method: "POST",
         body: JSON.stringify({ email: body.email }),
       });
       elements.authDialog.close();
-      showToast(result.message);
+      showToast("የይለፍ ቃል ማደሻ አገናኝ ከተላከ ኢሜይልዎን ይመልከቱ።");
     } else if (reset) {
       const result = await api("/api/auth/password", { method: "PUT", body: JSON.stringify({ password: body.password }) });
       elements.authDialog.close();
-      showToast(result.message);
+      showToast("የይለፍ ቃልዎ ተዘምኗል።");
       setAuthMode("login");
     } else {
       const result = await api("/api/auth/login", { method: "POST", body: JSON.stringify(body) });
       setUser(result.user, result.csrfToken);
       elements.authDialog.close();
-      showToast(`Welcome, ${result.user.displayName}.`);
+      showToast(`እንኳን ደህና መጡ፣ ${result.user.displayName}።`);
     }
   } catch (error) {
-    $("#auth-error").textContent = error.message;
+    $("#auth-error").textContent = translateError(error.message);
   } finally {
     $("#auth-submit").disabled = false;
   }
@@ -540,12 +609,12 @@ $("#ad-form").addEventListener("submit", async (event) => {
       body: JSON.stringify(adPayload(event.currentTarget)),
     });
     elements.adDialog.close();
-    showToast(id ? "Ad updated and published." : "Your ad is live.");
+    showToast(id ? "ማስታወቂያዎ ተዘምኗል።" : "ማስታወቂያዎ ታትሟል።");
     await Promise.all([loadWorkspace(), loadMarket()]);
     if (result.ad) state.myAds = [result.ad, ...state.myAds.filter((ad) => ad.id !== result.ad.id)];
     renderWorkspace();
   } catch (error) {
-    $("#ad-error").textContent = error.message;
+    $("#ad-error").textContent = translateError(error.message);
   } finally {
     submit.disabled = false;
   }
@@ -559,8 +628,8 @@ $("#my-ads").addEventListener("click", async (event) => {
     try {
       await api(`/api/user/ads/${pause.dataset.deactivateAd}`, { method: "DELETE" });
       await Promise.all([loadWorkspace(), loadMarket()]);
-      showToast("Your ad is paused.");
-    } catch (error) { showToast(error.message); }
+      showToast("ማስታወቂያዎ ታግዷል።");
+    } catch (error) { showToast(translateError(error.message)); }
   }
 });
 
@@ -581,7 +650,7 @@ $("#method-filter").addEventListener("change", renderAds);
 $("#network-filter").addEventListener("change", loadMarket);
 elements.amount.addEventListener("input", updateQuote);
 $("#max-button").addEventListener("click", () => {
-  if (!state.selectedAd) return showToast("Choose an ad first.");
+  if (!state.selectedAd) return showToast("መጀመሪያ ማስታወቂያ ይምረጡ።");
   elements.amount.value = Math.min(Number(state.selectedAd.maxUsdt), Number(state.selectedAd.availableUsdt));
   updateQuote();
 });
@@ -619,16 +688,16 @@ async function initialize() {
       setUser(result.user, result.csrfToken);
       if (callbackParams.get("type") === "recovery") {
         showAuth("reset");
-        showToast("Email verified. Choose a new password.");
+        showToast("ኢሜይልዎ ተረጋግጧል። አዲስ የይለፍ ቃል ይምረጡ።");
       } else {
-        showToast("Email verified. Welcome to Orbit P2P.");
+        showToast("ኢሜይልዎ ተረጋግጧል። ወደ Orbit P2P እንኳን ደህና መጡ።");
       }
     } catch (error) {
-      showToast(error.message);
+      showToast(translateError(error.message));
       history.replaceState(null, "", "/");
     }
   } else if (location.pathname === "/verify" && callbackParams.get("error_description")) {
-    showToast(callbackParams.get("error_description"));
+    showToast("የኢሜይል ማረጋገጫው አልተሳካም። አገናኙን ይፈትሹ።");
     history.replaceState(null, "", "/");
   }
   try {

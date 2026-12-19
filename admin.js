@@ -4,6 +4,27 @@ const adminApp = document.querySelector("#admin-app");
 const toast = document.querySelector("#admin-toast");
 let toastTimeout;
 
+const statusLabels = {
+  awaiting_fiat: "የብር ክፍያ በመጠባበቅ ላይ",
+  awaiting_crypto: "የUSDT ዝውውር በመጠባበቅ ላይ",
+  fiat_paid: "ብር ተከፍሏል",
+  crypto_sent: "USDT ተልኳል",
+  crypto_verified: "USDT ተረጋግጧል",
+  completed: "ተጠናቋል",
+  cancelled: "ተሰርዟል",
+  disputed: "ችግር ተመዝግቧል",
+};
+
+function statusLabel(status) {
+  return statusLabels[status] ?? status.replaceAll("_", " ");
+}
+
+function localizedError(message) {
+  if (message === "Incorrect admin password.") return "የአስተዳዳሪው የይለፍ ቃል ትክክል አይደለም።";
+  if (message.startsWith("Request failed")) return "ጥያቄው አልተሳካም። እባክዎ እንደገና ይሞክሩ።";
+  return message;
+}
+
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -54,17 +75,17 @@ function transitions(status) {
 function renderAds() {
   const body = document.querySelector("#community-ads-body");
   if (!state.ads.length) {
-    body.innerHTML = '<tr><td class="table-empty" colspan="6">No user ads have been published.</td></tr>';
+    body.innerHTML = '<tr><td class="table-empty" colspan="6">ምንም የተጠቃሚ ማስታወቂያ አልታተመም።</td></tr>';
     return;
   }
   body.innerHTML = state.ads.map((ad) => `
     <tr>
       <td><strong>${escapeHtml(ad.ownerName)}</strong><small>${escapeHtml(ad.ownerEmail)}</small></td>
-      <td><strong>${ad.side === "buy" ? "Buying USDT" : "Selling USDT"}</strong><small>${escapeHtml(ad.network)}</small></td>
-      <td><strong>${ad.rateInr === null ? "Price unavailable" : `${formatInr(ad.rateInr)} / USDT`}</strong><small>${ad.marginPct >= 0 ? "+" : ""}${Number(ad.marginPct).toFixed(2)}% of spot</small></td>
-      <td><strong>${escapeHtml(ad.minUsdt)}–${escapeHtml(ad.maxUsdt)} USDT</strong><small>${escapeHtml(ad.availableUsdt)} available · ${escapeHtml(ad.methods.join(", "))}</small></td>
-      <td><span class="status-pill">${ad.active ? "Active" : "Inactive"}</span></td>
-      <td>${ad.active ? `<button type="button" class="row-action-button" data-deactivate-ad="${ad.id}">Deactivate</button>` : "<small>Unavailable</small>"}</td>
+      <td><strong>${ad.side === "buy" ? "USDT ይገዛል" : "USDT ይሸጣል"}</strong><small>${escapeHtml(ad.network)}</small></td>
+      <td><strong>${ad.rateInr === null ? "ዋጋው አልተገኘም" : `${formatInr(ad.rateInr)} / USDT`}</strong><small>${ad.marginPct >= 0 ? "+" : ""}${Number(ad.marginPct).toFixed(2)}% ከገበያ ዋጋ</small></td>
+      <td><strong>${escapeHtml(ad.minUsdt)}–${escapeHtml(ad.maxUsdt)} USDT</strong><small>${escapeHtml(ad.availableUsdt)} ይገኛል · ${escapeHtml(ad.methods.map((method) => method === "Bank Transfer" ? "የባንክ ዝውውር" : method).join(", "))}</small></td>
+      <td><span class="status-pill">${ad.active ? "ንቁ" : "የቦዘነ"}</span></td>
+      <td>${ad.active ? `<button type="button" class="row-action-button" data-deactivate-ad="${ad.id}">አቦዝን</button>` : "<small>የለም</small>"}</td>
     </tr>
   `).join("");
 }
@@ -72,24 +93,24 @@ function renderAds() {
 function renderOrders() {
   const body = document.querySelector("#community-orders-body");
   if (!state.orders.length) {
-    body.innerHTML = '<tr><td class="table-empty" colspan="6">No community orders yet.</td></tr>';
+    body.innerHTML = '<tr><td class="table-empty" colspan="6">የማህበረሰብ ትዕዛዝ ገና የለም።</td></tr>';
     return;
   }
   body.innerHTML = state.orders.map((order) => {
     const options = transitions(order.status);
     const action = options.length
-      ? `<div class="row-action"><select aria-label="Next status for order ${order.id}" data-next-status="${order.id}"><option value="">Choose action…</option>${options.map((status) => `<option value="${status}">${status.replaceAll("_", " ")}</option>`).join("")}</select><button type="button" data-update-order="${order.id}">Save status</button></div>`
-      : "<small>Terminal state</small>";
+      ? `<div class="row-action"><select aria-label="ለትዕዛዝ ${order.id} ቀጣይ ሁኔታ" data-next-status="${order.id}"><option value="">እርምጃ ይምረጡ…</option>${options.map((status) => `<option value="${status}">${statusLabel(status)}</option>`).join("")}</select><button type="button" data-update-order="${order.id}">ሁኔታውን አስቀምጥ</button></div>`
+      : "<small>የመጨረሻ ሁኔታ</small>";
     const payout = order.payoutDetails.type === "UPI"
       ? order.payoutDetails.vpa
       : `${order.payoutDetails.accountHolder} · A/C ${order.payoutDetails.accountNumber} · IFSC ${order.payoutDetails.ifsc}`;
     return `
       <tr>
-        <td><strong class="mono">${escapeHtml(order.id.slice(0, 12))}…</strong><small>${new Date(order.createdAt).toLocaleString("en-IN")}</small><span class="status-pill" data-status="${escapeHtml(order.status)}">${escapeHtml(order.status.replaceAll("_", " "))}</span></td>
+        <td><strong class="mono">${escapeHtml(order.id.slice(0, 12))}…</strong><small>${new Date(order.createdAt).toLocaleString("am-ET")}</small><span class="status-pill" data-status="${escapeHtml(order.status)}">${escapeHtml(statusLabel(order.status))}</span></td>
         <td><strong>${escapeHtml(order.buyerName)} / ${escapeHtml(order.sellerName)}</strong><small>${escapeHtml(order.buyerEmail)} · ${escapeHtml(order.sellerEmail)}</small></td>
-        <td><strong>${escapeHtml(order.method)}</strong><small>${escapeHtml(payout)}</small></td>
-        <td><strong>${escapeHtml(order.amountUsdt)} USDT · ${escapeHtml(order.network)}</strong><small class="mono">${escapeHtml(order.txHash || "No transaction hash")}</small></td>
-        <td><strong>${formatInr(order.payoutInr)}</strong><small>Rate ${formatInr(order.rateInr)} / USDT</small></td>
+        <td><strong>${order.method === "Bank Transfer" ? "የባንክ ዝውውር" : escapeHtml(order.method)}</strong><small>${escapeHtml(payout)}</small></td>
+        <td><strong>${escapeHtml(order.amountUsdt)} USDT · ${escapeHtml(order.network)}</strong><small class="mono">${escapeHtml(order.txHash || "የግብይት ሃሽ የለም")}</small></td>
+        <td><strong>${formatInr(order.payoutInr)}</strong><small>ዋጋ ${formatInr(order.rateInr)} / USDT</small></td>
         <td>${action}</td>
       </tr>
     `;
@@ -118,21 +139,21 @@ async function deactivateAd(id) {
   try {
     await api(`/api/admin/user-ads/${id}`, { method: "PATCH", body: JSON.stringify({ active: false }) });
     await refreshDashboard();
-    showToast("Community ad deactivated.");
+    showToast("የማህበረሰብ ማስታወቂያው ቦዝኗል።");
   } catch (error) {
-    showToast(error.message);
+    showToast(localizedError(error.message));
   }
 }
 
 async function updateOrder(id) {
   const status = document.querySelector(`[data-next-status="${CSS.escape(id)}"]`).value;
-  if (!status) return showToast("Choose a new order status first.");
+  if (!status) return showToast("መጀመሪያ አዲስ የትዕዛዝ ሁኔታ ይምረጡ።");
   try {
     await api(`/api/admin/p2p-orders/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
     await refreshDashboard();
-    showToast("User-reported order status updated.");
+    showToast("በተጠቃሚ የተገለጸው የትዕዛዝ ሁኔታ ተዘምኗል።");
   } catch (error) {
-    showToast(error.message);
+    showToast(localizedError(error.message));
   }
 }
 
@@ -152,7 +173,7 @@ document.querySelector("#login-form").addEventListener("submit", async (event) =
     setAuthenticated(true);
     await refreshDashboard();
   } catch (loginError) {
-    error.textContent = loginError.message;
+    error.textContent = localizedError(loginError.message);
   } finally {
     button.disabled = false;
   }
@@ -164,7 +185,7 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
     state.csrfToken = "";
     setAuthenticated(false);
   } catch (error) {
-    showToast(error.message);
+    showToast(localizedError(error.message));
   }
 });
 
@@ -186,5 +207,5 @@ api("/api/admin/session")
   .catch(() => setAuthenticated(false));
 
 setInterval(() => {
-  if (!adminApp.hidden) refreshDashboard().catch((error) => showToast(error.message));
+  if (!adminApp.hidden) refreshDashboard().catch((error) => showToast(localizedError(error.message)));
 }, 20_000);

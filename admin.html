@@ -1,69 +1,69 @@
 <!doctype html>
-<html lang="en">
+<html lang="am">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#080b12" />
-    <meta name="description" content="Moderate Orbit P2P community ads and review user-reported order status." />
-    <title>Orbit P2P — Operator console</title>
+    <meta name="theme-color" content="#b9d59e" />
+    <meta name="description" content="የOrbit P2P ማስታወቂያዎችንና የተጠቃሚ ትዕዛዞችን ያስተዳድሩ።" />
+    <title>Orbit P2P — የአስተዳዳሪ መቆጣጠሪያ</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="/styles.css" />
-    <link rel="stylesheet" href="/admin.css" />
-    <script src="/admin.js" defer></script>
+    <link rel="stylesheet" href="/styles.css?v=amharic-chat" />
+    <link rel="stylesheet" href="/admin.css?v=amharic-chat" />
+    <script src="/admin.js?v=amharic-chat" defer></script>
   </head>
   <body class="admin-body">
     <header class="topbar admin-topbar">
-      <a class="brand" href="/" aria-label="Orbit P2P marketplace"><span class="brand-mark">◈</span><span>orbit<span class="brand-light">p2p</span></span></a>
+      <a class="brand" href="/" aria-label="Orbit P2P ገበያ"><span class="brand-mark">◈</span><span>orbit<span class="brand-light">p2p</span></span></a>
       <div class="admin-nav-right">
-        <span class="admin-label">OPERATOR CONSOLE</span>
-        <a class="admin-link" href="/">View marketplace ↗</a>
-        <button class="secondary-button logout-button" id="logout-button" type="button" hidden>Sign out</button>
+        <span class="admin-label">የአስተዳዳሪ መቆጣጠሪያ</span>
+        <a class="admin-link" href="/">ገበያውን ይመልከቱ ↗</a>
+        <button class="secondary-button logout-button" id="logout-button" type="button" hidden>ውጣ</button>
       </div>
     </header>
 
     <main class="admin-shell">
       <section class="login-panel" id="login-panel">
         <div class="login-orbit" aria-hidden="true">⌑</div>
-        <div class="eyebrow"><span class="eyebrow-line"></span> RESTRICTED ACCESS</div>
-        <h1>Operator <span>sign in.</span></h1>
-        <p>Access community listings, private payout details, and user-reported order states.</p>
+        <div class="eyebrow"><span class="eyebrow-line"></span> የተገደበ መዳረሻ</div>
+        <h1>የአስተዳዳሪ <span>መግቢያ</span></h1>
+        <p>የተጠቃሚ ማስታወቂያዎችን፣ የክፍያ መረጃዎችንና የትዕዛዝ ሁኔታዎችን ይመልከቱ።</p>
         <form id="login-form">
-          <label class="input-label" for="admin-password">Admin password</label>
+          <label class="input-label" for="admin-password">የአስተዳዳሪ የይለፍ ቃል</label>
           <input class="form-control" id="admin-password" type="password" minlength="14" autocomplete="current-password" required />
-          <button class="primary-button" id="login-button" type="submit">Sign in securely <span>→</span></button>
+          <button class="primary-button" id="login-button" type="submit">በደህና ግባ <span>←</span></button>
           <p class="form-error" id="login-error" role="alert"></p>
         </form>
-        <div class="login-foot"><span class="lock-icon">⌑</span> HttpOnly session · CSRF protected · Rate limited</div>
+        <div class="login-foot"><span class="lock-icon">⌑</span> HttpOnly መግቢያ · CSRF ጥበቃ · የመግቢያ ገደብ</div>
       </section>
 
       <section id="admin-app" hidden>
         <div class="admin-heading">
           <div>
-            <div class="eyebrow"><span class="eyebrow-line"></span> ADMINISTRATION</div>
-            <h1>Trade <span>operations.</span></h1>
-            <p>Moderate user ads and review direct, self-reported trade statuses.</p>
+            <div class="eyebrow"><span class="eyebrow-line"></span> አስተዳደር</div>
+            <h1>የግብይት <span>እንቅስቃሴዎች</span></h1>
+            <p>የተጠቃሚ ማስታወቂያዎችን ይቆጣጠሩ፤ በቀጥታ የተደረጉ የግብይት ሁኔታዎችን ይመልከቱ።</p>
           </div>
-          <span class="operator-pill"><span></span> Signed in as operator</span>
+          <span class="operator-pill"><span></span> እንደ አስተዳዳሪ ገብተዋል</span>
         </div>
         <div class="admin-warning">
-          <strong>Non-custodial operation</strong>
-          <span>The platform never holds USDT or INR. Status changes and submitted transaction hashes are not verified automatically and do not move funds.</span>
+          <strong>መድረኩ ገንዘብ አይይዝም</strong>
+          <span>መድረኩ USDT ወይም INR አይይዝም። የሁኔታ ለውጦችና የግብይት ሃሾች በራስ-ሰር አይረጋገጡም፤ ገንዘብም አያንቀሳቅሱም።</span>
         </div>
         <div class="admin-metrics">
-          <article><span>Active community ads</span><strong id="metric-ads">0</strong><small>Visible in the marketplace</small></article>
-          <article><span>Open community orders</span><strong id="metric-open">0</strong><small>Not completed or cancelled</small></article>
-          <article><span>Total community orders</span><strong id="metric-total">0</strong><small>Latest 200 shown below</small></article>
+          <article><span>ንቁ ማስታወቂያዎች</span><strong id="metric-ads">0</strong><small>በገበያው ላይ የሚታዩ</small></article>
+          <article><span>ክፍት ትዕዛዞች</span><strong id="metric-open">0</strong><small>ያልተጠናቀቁ ወይም ያልተሰረዙ</small></article>
+          <article><span>ጠቅላላ ትዕዛዞች</span><strong id="metric-total">0</strong><small>የመጨረሻዎቹ 200 ከታች ይታያሉ</small></article>
         </div>
 
         <section class="admin-card">
           <div class="admin-card-heading">
-            <div><div class="eyebrow"><span class="eyebrow-line"></span> COMMUNITY MARKET</div><h2>User-posted ads</h2></div>
-            <span class="secure-tag">Email verified · not identity verified</span>
+            <div><div class="eyebrow"><span class="eyebrow-line"></span> የማህበረሰብ ገበያ</div><h2>በተጠቃሚ የቀረቡ ማስታወቂያዎች</h2></div>
+            <span class="secure-tag">ኢሜይል ተረጋግጧል · ማንነት አልተረጋገጠም</span>
           </div>
-          <p class="section-note">Verified users' ads publish automatically. Deactivate suspicious listings; email verification is not KYC or a guarantee of trustworthiness.</p>
+          <p class="section-note">የተረጋገጡ ተጠቃሚዎች ማስታወቂያ በራስ-ሰር ይታተማል። አጠራጣሪ ዝርዝሮችን ያቦዝኑ፤ ኢሜይል ማረጋገጥ KYC ወይም የታመነነት ዋስትና አይደለም።</p>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Owner</th><th>Direction / network</th><th>Live margin / rate</th><th>Limits / payment</th><th>Status</th><th>Action</th></tr></thead>
+              <thead><tr><th>ባለቤት</th><th>አቅጣጫ / ኔትወርክ</th><th>ትርፍ / ዋጋ</th><th>ገደብ / ክፍያ</th><th>ሁኔታ</th><th>እርምጃ</th></tr></thead>
               <tbody id="community-ads-body"></tbody>
             </table>
           </div>
@@ -71,13 +71,13 @@
 
         <section class="admin-card">
           <div class="admin-card-heading">
-            <div><div class="eyebrow"><span class="eyebrow-line"></span> USER-REPORTED TRADE STATUS</div><h2>Community orders</h2></div>
-            <span class="secure-tag">No chain or bank verification</span>
+            <div><div class="eyebrow"><span class="eyebrow-line"></span> በተጠቃሚ የተገለጸ ሁኔታ</div><h2>የማህበረሰብ ትዕዛዞች</h2></div>
+            <span class="secure-tag">የብሎክቼይን ወይም የባንክ ማረጋገጫ የለም</span>
           </div>
-          <p class="section-note">Payout details and order data are restricted to participants and operators. Status updates do not confirm payment, verify hashes, or provide arbitration.</p>
+          <p class="section-note">የክፍያና የትዕዛዝ መረጃ ለተሳታፊዎችና ለአስተዳዳሪዎች ብቻ የተገደበ ነው። የሁኔታ ማዘመን ክፍያን አያረጋግጥም፣ ሃሽን አያረጋግጥም፣ ክርክርንም አይወስንም።</p>
           <div class="table-wrap orders-wrap">
             <table>
-              <thead><tr><th>Order / status</th><th>Buyer / seller</th><th>Payout details</th><th>Amount / hash</th><th>INR estimate</th><th>Operator action</th></tr></thead>
+              <thead><tr><th>ትዕዛዝ / ሁኔታ</th><th>ገዢ / ሻጭ</th><th>የክፍያ ዝርዝር</th><th>መጠን / ሃሽ</th><th>ግምታዊ INR</th><th>የአስተዳዳሪ እርምጃ</th></tr></thead>
               <tbody id="community-orders-body"></tbody>
             </table>
           </div>
